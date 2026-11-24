@@ -25,6 +25,9 @@ GRADE_FILTERS = {
     "vintage": "curves=preset=vintage,noise=alls=8:allf=t,vignette=PI/4",
 }
 
+HDR_TO_SDR = ("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,"
+              "zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+
 FONT_CANDIDATES = [
     "/usr/share/fonts/opentype/inter/Inter-Black.otf",
     "/usr/share/fonts/opentype/inter/Inter-Bold.otf",
@@ -79,11 +82,17 @@ def render_segment(seg: dict, clip: ClipInfo, out: Path, plan: dict, fps: int, w
     W, H = RES[plan["aspect"]]
     src_len = seg["end"] - seg["start"]
     out_len = src_len / seg["speed"]
-    vf = [f"setpts=PTS/{seg['speed']}"]
+    vf = []
+    if clip.hdr:  # iPhone HDR (HLG) -> normal SDR colours, otherwise it looks washed out / dark on Instagram
+        vf.append(HDR_TO_SDR)
+    vf.append(f"setpts=PTS/{seg['speed']}")
     if seg["speed"] < 0.95 and smooth_slowmo:
         vf.append(f"minterpolate=fps={fps}:mi_mode=mci:mc_mode=aobmc:vsbmc=1")
     vf.append(f"fps={fps}")
     effect = seg["effect"]
+    if seg.get("trim_top"):  # cut feet/spectators off the top edge; scaling below refills the frame
+        f = float(seg["trim_top"])
+        vf.append(f"crop=iw:ih*{1 - f:.3f}:0:ih*{f:.3f}")
     zoom = {"zoom_punch": 1.18, "shake": 1.08}.get(effect, 1.0)
     vf.append(f"scale={int(W * zoom)}:{int(H * zoom)}:force_original_aspect_ratio=increase:flags=lanczos")
     if effect == "shake":
@@ -119,7 +128,7 @@ def render_segment(seg: dict, clip: ClipInfo, out: Path, plan: dict, fps: int, w
     else:
         cmd += ["-f", "lavfi", "-t", f"{src_len:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
         filt = ["-filter_complex", f"[0:v]{','.join(vf)}[v];[1:a]{af}[a]", "-map", "[v]", "-map", "[a]"]
-    cmd += filt + ["-t", f"{out_len:.3f}", "-r", str(fps), "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+    cmd += filt + ["-t", f"{out_len:.3f}", "-r", str(fps), "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
                    "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-video_track_timescale", "90000", str(out)]
     run(cmd)
     return out_len

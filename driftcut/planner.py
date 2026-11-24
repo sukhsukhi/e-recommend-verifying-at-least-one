@@ -267,7 +267,8 @@ def validate(plan: dict, summary: dict) -> dict:
             continue
         segs.append({"clip": s["clip"], "start": round(start, 3), "end": round(end, 3),
                      "speed": min(max(float(s.get("speed", 1)), 0.25), 2.0),
-                     "effect": s.get("effect") if s.get("effect") in EFFECTS else "none"})
+                     "effect": s.get("effect") if s.get("effect") in EFFECTS else "none",
+                     **({"trim_top": min(max(float(s["trim_top"]), 0), 0.4)} if s.get("trim_top") else {})})
     if not segs:
         raise RuntimeError("Plan contained no valid segments")
     plan["segments"] = segs

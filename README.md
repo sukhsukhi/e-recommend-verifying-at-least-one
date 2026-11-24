@@ -82,13 +82,18 @@ With Claude enabled you can be much more specific, e.g. *"start with the tandem 
 }
 ```
 
-Effects: `none`, `flash`, `zoom_punch`, `shake`. Grades: `none`, `punchy`, `gritty`, `cinematic`, `neon_night`, `black_white`, `vintage`.
+Effects: `none`, `flash`, `zoom_punch`, `shake`. Add `"trim_top": 0.2` to a shot to crop spectators' feet off the top edge. Grades: `none`, `punchy`, `gritty`, `cinematic`, `neon_night`, `black_white`, `vintage`.
 
 ## Original music
 
 No track? `driftcut beat -o beat.wav --bpm 88 --bars 11` makes an original, royalty-free boom bap beat
 (dusty keys, swung drums, vinyl crackle, muffled 1-bar intro then the drop, tape-stop ending). 11 bars at 88 BPM = 30s,
 so use it with `-m beat.wav` and every cut lands on the beat.
+
+## iPhone HDR
+
+iPhone clips are usually HDR (HLG). driftcut detects this and tone-maps them to normal SDR colours, which
+otherwise look washed out or dark once uploaded. Use the original files: iCloud **Shared Albums** only keep a 360p copy, so share through Google Drive or "Copy iCloud Link" instead.
 
 ## Tips for drift footage
 

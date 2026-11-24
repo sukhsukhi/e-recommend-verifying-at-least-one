@@ -36,6 +36,7 @@ class ClipInfo:
     height: int
     fps: float
     has_audio: bool
+    hdr: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -60,7 +61,8 @@ def probe(path: Path, clip_id: str) -> ClipInfo:
     if abs(rot) in (90, 270):
         w, h = h, w
     dur = float(data["format"].get("duration") or v.get("duration") or 0)
-    return ClipInfo(clip_id, str(path), dur, w, h, fps or 30.0, a)
+    hdr = v.get("color_transfer") in ("arib-std-b67", "smpte2084")  # iPhone HLG / HDR10
+    return ClipInfo(clip_id, str(path), dur, w, h, fps or 30.0, a, hdr)
 
 
 def find_media(folder: Path, exts: set[str]) -> list[Path]:
