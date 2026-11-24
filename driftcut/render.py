@@ -1,0 +1,169 @@
+"""Render an edit plan with ffmpeg."""
+from __future__ import annotations
+
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+from .media import ClipInfo, run
+from .music import snap_cuts
+
+RES = {"16:9": (1920, 1080), "9:16": (1080, 1920), "1:1": (1080, 1080), "4:5": (1080, 1350)}
+
+GRADE_FILTERS = {
+    "none": "",
+    "punchy": "eq=contrast=1.12:saturation=1.35:gamma=0.97,unsharp=5:5:0.6",
+    "cinematic": "eq=contrast=1.08:saturation=0.9,"
+                 "colorbalance=rs=-0.05:bs=0.08:rh=0.08:bh=-0.06,vignette=PI/5",
+    "neon_night": "eq=contrast=1.15:saturation=1.5:brightness=0.02,"
+                  "colorbalance=bs=0.15:rs=-0.05:rh=0.12:bh=0.1,vignette=PI/4",
+    "black_white": "hue=s=0,eq=contrast=1.25:gamma=0.95,vignette=PI/5",
+    "vintage": "curves=preset=vintage,noise=alls=8:allf=t,vignette=PI/4",
+}
+
+FONT_CANDIDATES = [
+    "/usr/share/fonts/opentype/inter/Inter-Black.otf",
+    "/usr/share/fonts/opentype/inter/Inter-Bold.otf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/System/Library/Fonts/Supplemental/Impact.ttf",
+    "/Library/Fonts/Arial Bold.ttf",
+    "C:/Windows/Fonts/impact.ttf",
+    "C:/Windows/Fonts/arialbd.ttf",
+]
+
+
+def find_font() -> str | None:
+    for f in FONT_CANDIDATES:
+        if Path(f).exists():
+            return f
+    try:
+        out = subprocess.run(["fc-match", "-f", "%{file}", "sans:bold"], capture_output=True, text=True).stdout
+        return out or None
+    except FileNotFoundError:
+        return None
+
+
+def beat_sync(plan: dict, clips: dict[str, ClipInfo], beats: list[float], music_start: float) -> None:
+    """Adjust segment lengths so every cut lands on a beat of the music."""
+    segs = plan["segments"]
+    durs = [(s["end"] - s["start"]) / s["speed"] for s in segs]
+    new = snap_cuts(durs, [b - music_start for b in beats if b >= music_start])
+    for s, d in zip(segs, new):
+        src_len = d * s["speed"]
+        clip_dur = clips[s["clip"]].duration - 0.05
+        centre = (s["start"] + s["end"]) / 2
+        start = min(max(centre - src_len / 2, 0.0), max(clip_dur - src_len, 0.0))
+        s["start"], s["end"] = round(start, 3), round(min(start + src_len, clip_dur), 3)
+
+
+def _atempo(speed: float) -> str:
+    parts, s = [], speed
+    while s < 0.5:
+        parts.append("atempo=0.5"); s /= 0.5
+    while s > 2.0:
+        parts.append("atempo=2.0"); s /= 2.0
+    parts.append(f"atempo={s:.4f}")
+    return ",".join(parts)
+
+
+def _escape_path(p: str) -> str:
+    return p.replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+
+
+def render_segment(seg: dict, clip: ClipInfo, out: Path, plan: dict, fps: int, workdir: Path,
+                   title: str = "", font: str | None = None, smooth_slowmo: bool = False) -> float:
+    W, H = RES[plan["aspect"]]
+    src_len = seg["end"] - seg["start"]
+    out_len = src_len / seg["speed"]
+    vf = [f"setpts=PTS/{seg['speed']}"]
+    if seg["speed"] < 0.95 and smooth_slowmo:
+        vf.append(f"minterpolate=fps={fps}:mi_mode=mci:mc_mode=aobmc:vsbmc=1")
+    vf.append(f"fps={fps}")
+    effect = seg["effect"]
+    zoom = {"zoom_punch": 1.18, "shake": 1.08}.get(effect, 1.0)
+    vf.append(f"scale={int(W * zoom)}:{int(H * zoom)}:force_original_aspect_ratio=increase:flags=lanczos")
+    if effect == "shake":
+        amp = int(W * 0.02)
+        vf.append(f"crop={W}:{H}:(iw-{W})/2+{amp}*sin(t*55)*exp(-4*t):(ih-{H})/2+{amp}*cos(t*47)*exp(-4*t)")
+    else:
+        vf.append(f"crop={W}:{H}")
+    grade = GRADE_FILTERS.get(plan["grade"], "")
+    if grade:
+        vf.append(grade)
+    if effect == "flash":
+        vf.append("fade=t=in:st=0:d=0.25:color=white")
+    if title and font:
+        tf = workdir / f"{out.stem}_text.txt"
+        tf.write_text(title, encoding="utf-8")
+        size = int(min(W, H) * 0.1)
+        fade_in, fade_out = 0.3, max(out_len - 0.4, 0.4)
+        alpha = f"if(lt(t,{fade_in}),t/{fade_in},if(gt(t,{fade_out}),max(0,1-(t-{fade_out})/0.3),1))"
+        vf.append(
+            f"drawtext=fontfile='{_escape_path(font)}':textfile='{_escape_path(str(tf))}':"
+            f"fontsize={size}:fontcolor=white:borderw={max(2, size // 14)}:bordercolor=black@0.85:"
+            f"x=(w-text_w)/2:y=h*0.72-text_h/2:alpha='{alpha}'")
+    vf.append("format=yuv420p")
+
+    vol = plan["original_audio_volume"]
+    fade = min(0.03, out_len / 4)
+    af = f"{_atempo(seg['speed'])},volume={vol},afade=t=in:d={fade},afade=t=out:st={max(out_len - fade, 0)}:d={fade}," \
+         f"aresample=48000,aformat=channel_layouts=stereo"
+
+    cmd = ["ffmpeg", "-y", "-v", "error", "-ss", f"{seg['start']:.3f}", "-t", f"{src_len:.3f}", "-i", clip.path]
+    if clip.has_audio:
+        filt = ["-filter_complex", f"[0:v]{','.join(vf)}[v];[0:a]{af}[a]", "-map", "[v]", "-map", "[a]"]
+    else:
+        cmd += ["-f", "lavfi", "-t", f"{src_len:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
+        filt = ["-filter_complex", f"[0:v]{','.join(vf)}[v];[1:a]{af}[a]", "-map", "[v]", "-map", "[a]"]
+    cmd += filt + ["-t", f"{out_len:.3f}", "-r", str(fps), "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+                   "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-video_track_timescale", "90000", str(out)]
+    run(cmd)
+    return out_len
+
+
+def render(plan: dict, clips: dict[str, ClipInfo], output: Path, music: str | None = None,
+           music_start: float = 0.0, fps: int | None = None, smooth_slowmo: bool = False,
+           keep_temp: bool = False, log=print) -> Path:
+    if fps is None:
+        fps = 60 if min(c.fps for c in clips.values()) >= 50 else 30
+    font = find_font()
+    if (plan.get("title") or plan.get("outro_text")) and not font:
+        log("  (no font found - skipping text overlays)")
+    work = Path(tempfile.mkdtemp(prefix="driftcut_"))
+    try:
+        parts, total = [], 0.0
+        n = len(plan["segments"])
+        for i, seg in enumerate(plan["segments"]):
+            text = plan.get("title", "") if i == 0 else (plan.get("outro_text", "") if i == n - 1 else "")
+            part = work / f"seg_{i:03d}.mp4"
+            log(f"  rendering shot {i + 1}/{n}: {seg['clip']} {seg['start']:.2f}-{seg['end']:.2f}s"
+                f"{' x' + str(seg['speed']) if seg['speed'] != 1 else ''}{' [' + seg['effect'] + ']' if seg['effect'] != 'none' else ''}")
+            total += render_segment(seg, clips[seg["clip"]], part, plan, fps, work, text, font, smooth_slowmo)
+            parts.append(part)
+        lst = work / "list.txt"
+        lst.write_text("".join(f"file '{p.as_posix()}'\n" for p in parts))
+        joined = work / "joined.mp4"
+        run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", str(joined)])
+
+        output.parent.mkdir(parents=True, exist_ok=True)
+        if music and plan.get("music_volume", 0) > 0:
+            log("  mixing soundtrack")
+            mv = plan["music_volume"]
+            fo = max(total - 1.5, 0)
+            run(["ffmpeg", "-y", "-v", "error", "-i", str(joined), "-ss", f"{music_start:.3f}", "-i", music,
+                 "-filter_complex",
+                 f"[1:a]atrim=0:{total:.3f},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,"
+                 f"volume={mv},afade=t=in:d=0.05,afade=t=out:st={fo:.3f}:d=1.5[m];"
+                 f"[0:a][m]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]",
+                 "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "256k",
+                 "-movflags", "+faststart", str(output)])
+        else:
+            run(["ffmpeg", "-y", "-v", "error", "-i", str(joined), "-c", "copy", "-movflags", "+faststart", str(output)])
+        log(f"  done: {output} ({total:.1f}s)")
+        return output
+    finally:
+        if keep_temp:
+            log(f"  temp files kept in {work}")
+        else:
+            shutil.rmtree(work, ignore_errors=True)
