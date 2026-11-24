@@ -170,6 +170,9 @@ def render(plan: dict, clips: dict[str, ClipInfo], output: Path, music: str | No
                  f"[0:a][m]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]",
                  "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "256k",
                  "-movflags", "+faststart", str(output)])
+        elif plan.get("mute"):
+            run(["ffmpeg", "-y", "-v", "error", "-i", str(joined), "-map", "0:v", "-c", "copy", "-an",
+                 "-movflags", "+faststart", str(output)])
         else:
             run(["ffmpeg", "-y", "-v", "error", "-i", str(joined), "-c", "copy", "-movflags", "+faststart", str(output)])
         log(f"  done: {output} ({total:.1f}s)")

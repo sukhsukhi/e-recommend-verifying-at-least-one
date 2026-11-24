@@ -24,9 +24,10 @@ def log(msg: str) -> None:
 
 
 def load_clips(inputs: list[str]) -> dict[str, ClipInfo]:
+    from .fetch import fetch, is_url
     paths: list[Path] = []
     for i in inputs:
-        p = Path(i).expanduser()
+        p = fetch(i, log=log) if is_url(i) else Path(i).expanduser()
         if not p.exists():
             raise SystemExit(f"Not found: {p}")
         paths += find_media(p, VIDEO_EXTS)
@@ -121,6 +122,96 @@ def cmd_render(args) -> None:
     render(plan, clips, out, plan.get("music"), plan.get("music_start", 0.0), args.fps, args.smooth_slowmo, log=log)
 
 
+def cmd_auto(args) -> None:
+    """Fully automatic house-style edit with shot vetting and a self-check."""
+    from .house import check_plan, plan_house
+    from .presets import PRESETS
+    from .review import review
+    from .vision import label_offline, label_with_claude, load_labels, make_windows, save_labels, strip
+
+    require_ffmpeg()
+    cfg = dict(PRESETS[args.preset])
+    for k in ("duration", "bpm", "aspect", "grade"):
+        if getattr(args, k) is not None:
+            cfg[k] = getattr(args, k)
+    if args.sound:
+        cfg["mute"] = False
+    clips = load_clips(args.inputs)
+    log(f"Found {len(clips)} clip(s). Analysing footage...")
+    analyses, _ = do_analyze(clips)
+    beat = 60 / cfg["bpm"]
+    windows = make_windows(analyses, length=2 * beat)
+    sources = {cid: c.path for cid, c in clips.items()}
+    out = Path(args.output).expanduser()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    labels_path = Path(args.labels) if args.labels else out.with_suffix(".labels.json")
+    log(f"Vetting {len(windows)} candidate shots...")
+    if labels_path.exists():
+        log(f"  loaded {load_labels(labels_path, windows)} labels from {labels_path}")
+    todo = [w for w in windows if w.source == "none"]
+    if todo and not args.no_ai:
+        try:
+            if not label_with_claude(todo, sources, model=args.model, log=log):
+                log("  (no Anthropic credentials - using offline checks: crashes/people are NOT detected)")
+        except Exception as e:  # noqa: BLE001
+            log(f"  (Claude vision failed: {e}; using offline checks)")
+    label_offline(windows, {a.info.id: a for a in analyses}, sources)
+    save_labels(labels_path, windows)
+    log(f"  labels saved to {labels_path} (edit by hand and re-run with --labels to override)")
+    if args.strips:
+        d = Path(args.strips); d.mkdir(parents=True, exist_ok=True)
+        for w in windows:
+            (d / f"{w.id}.jpg").write_bytes(strip(sources[w.clip], w.start, w.end, label=f"{w.id} {w.start:.1f}s"))
+        log(f"  shot strips written to {d}")
+    usable = [w for w in windows if w.usable]
+    log(f"  {len(usable)}/{len(windows)} shots usable; sections: "
+        + ", ".join(sorted({w.section for w in usable})))
+    if args.plan_only and args.strips:
+        return
+
+    banned: set[str] = set()
+    for attempt in range(1 + (0 if args.no_review else args.review_rounds)):
+        plan = plan_house(windows, cfg["duration"], cfg["bpm"], cfg["slowmo"], cfg["aspect"], cfg["grade"],
+                          cfg["mute"], banned)
+        problems = check_plan(plan, windows)
+        for p in problems:
+            log(f"  rule warning: {p}")
+        plan["sources"] = sources
+        plan["music"] = None
+        plan["music_start"] = 0.0
+        plan["prompt"] = f"auto ({args.preset})"
+        total = sum((s["end"] - s["start"]) / s["speed"] for s in plan["segments"])
+        log(f"Plan: {len(plan['segments'])} shots, {total:.1f}s, sections: "
+            + " > ".join(s["section"] for s in plan["segments"]))
+        plan_path = out.with_suffix(".plan.json")
+        plan_path.write_text(json.dumps(plan, indent=2))
+        if args.plan_only:
+            return
+        log("Rendering...")
+        render(plan, clips, out, None, 0.0, cfg["fps"], False, log=log)
+        if args.no_review:
+            break
+        result = review(out, plan, model=args.model, log=log)
+        if not result or not result["shots"]:
+            break
+        by_id = {w.id: w for w in windows}
+        for f in result["shots"]:
+            if not 1 <= f["shot"] <= len(plan["segments"]):
+                continue
+            w = by_id[plan["segments"][f["shot"] - 1]["window"]]
+            if f["fix"] == "trim_top":
+                w.trim_top = min(0.35, (w.trim_top or 0.1) + 0.1)
+            else:
+                banned.add(w.id)
+            log(f"  fixing shot {f['shot']}: {f['problem']} -> {f['fix']}")
+        save_labels(labels_path, windows)
+    for extra in [a for a in (args.also or "").split(",") if a]:
+        plan2 = dict(plan, aspect=extra)
+        out2 = out.with_name(out.stem + "_" + extra.replace(":", "x") + out.suffix)
+        log(f"Rendering extra format {extra}...")
+        render(plan2, clips, out2, None, 0.0, cfg["fps"], False, log=log)
+
+
 def cmd_beat(args) -> None:
     from .beatmaker import make_beat, save_wav
     save_wav(args.output, make_beat(args.bpm, args.bars, tape_stop=not args.no_tape_stop))
@@ -160,6 +251,25 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--fps", type=int)
     r.add_argument("--smooth-slowmo", action="store_true")
     r.set_defaults(func=cmd_render)
+
+    au = sub.add_parser("auto", help="fully automatic house-style edit: vet shots, plan, render, self-check")
+    au.add_argument("inputs", nargs="+", help="video files, folders or Google Drive file links")
+    au.add_argument("-o", "--output", default="driftcut_auto.mp4")
+    au.add_argument("--preset", default="house", choices=["house", "house-sound"])
+    au.add_argument("--duration", type=float, help="target length in seconds")
+    au.add_argument("--bpm", type=float, help="cut rhythm (default 88)")
+    au.add_argument("--aspect", choices=["16:9", "9:16", "1:1", "4:5"])
+    au.add_argument("--grade", choices=["none", "natural", "punchy", "cinematic", "gritty", "neon_night", "black_white", "vintage"])
+    au.add_argument("--sound", action="store_true", help="keep the engine sound (default: muted)")
+    au.add_argument("--also", help="extra formats to render, e.g. 4:5,16:9")
+    au.add_argument("--labels", help="shot labels JSON to reuse/override (default: <output>.labels.json)")
+    au.add_argument("--strips", help="write a frame strip per candidate shot to this folder (for checking by eye)")
+    au.add_argument("--plan-only", action="store_true")
+    au.add_argument("--no-ai", action="store_true", help="don't call Claude (offline checks only)")
+    au.add_argument("--no-review", action="store_true", help="skip the final self-check")
+    au.add_argument("--review-rounds", type=int, default=2)
+    au.add_argument("--model", default="claude-opus-5-5")
+    au.set_defaults(func=cmd_auto)
 
     b = sub.add_parser("beat", help="generate an original royalty-free boom bap beat (wav)")
     b.add_argument("-o", "--output", default="beat.wav")

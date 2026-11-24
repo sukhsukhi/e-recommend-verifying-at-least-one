@@ -17,6 +17,34 @@ driftcut edit ./clips -p "15s hype TikTok, slow-mo on the best drift, title 'SUN
 
 The plan is saved as JSON next to the video, so you can tweak any shot by hand and re-render.
 
+## One-command house-style edit (`driftcut auto`)
+
+```bash
+driftcut auto https://drive.google.com/file/d/AAA/view https://drive.google.com/file/d/BBB/view -o reel.mp4
+driftcut auto ./clips -o reel.mp4 --duration 25 --also 4:5     # also render a 4:5 feed version
+```
+
+What it does, start to finish:
+
+1. **Downloads** Google Drive file links (must be shared as "Anyone with the link").
+2. **Cuts every clip into beat-length candidate shots** and **vets each one**: Claude looks at a frame strip of
+   every shot and rejects crashes, cars touching, spins, wall hits, people/feet in frame, blocked views and empty
+   frames; it scores how close and how smooth each drift is, names the part of the track, and says if a slight
+   top crop removes feet. Labels are saved to `reel.labels.json`; edit them and re-run with `--labels` to override.
+3. **Plans in house style**: only vetted shots; never the same track section twice in a row; never the same moment
+   twice, nor two back-to-back shots from the same continuous moment; strong opener; strong and weaker shots
+   alternated; slow-mo (real 60fps frames) on the closest passes, capped at ~40% of shots; best pass last in
+   slow-mo; every shot a whole number of beats (88 BPM). If clean footage is short it makes a tighter edit
+   rather than padding with bad shots.
+4. **Renders**: natural colour, iPhone HDR tone-mapped, vertical 1080x1920, **muted** (add music in Instagram).
+   `--sound` keeps engine sound.
+5. **Self-checks**: Claude reviews a frame sheet of the finished video, swaps out or crops any bad shot, and
+   re-renders (up to 2 rounds). The sheet is saved as `reel.review.jpg`.
+
+Without an Anthropic API key, steps 2 and 5 fall back to offline checks (colour-based track sections, motion-based
+closeness) which **cannot** see crashes or people, so check `reel.review.jpg` yourself, or label shots by hand
+(`--strips shots/` writes a strip per candidate to help).
+
 ## Install
 
 Needs Python 3.10+ and [ffmpeg](https://ffmpeg.org/download.html) (`brew install ffmpeg` / `winget install ffmpeg` / `apt install ffmpeg`).
