@@ -121,6 +121,12 @@ def cmd_render(args) -> None:
     render(plan, clips, out, plan.get("music"), plan.get("music_start", 0.0), args.fps, args.smooth_slowmo, log=log)
 
 
+def cmd_beat(args) -> None:
+    from .beatmaker import make_beat, save_wav
+    save_wav(args.output, make_beat(args.bpm, args.bars, tape_stop=not args.no_tape_stop))
+    log(f"  wrote {args.output} ({args.bars * 4 * 60 / args.bpm:.1f}s @ {args.bpm:g} BPM)")
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="driftcut", description="AI auto-editor for RC drift footage")
     ap.add_argument("--version", action="version", version=__version__)
@@ -154,6 +160,13 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--fps", type=int)
     r.add_argument("--smooth-slowmo", action="store_true")
     r.set_defaults(func=cmd_render)
+
+    b = sub.add_parser("beat", help="generate an original royalty-free boom bap beat (wav)")
+    b.add_argument("-o", "--output", default="beat.wav")
+    b.add_argument("--bpm", type=float, default=88)
+    b.add_argument("--bars", type=int, default=11, help="11 bars at 88 BPM = 30s")
+    b.add_argument("--no-tape-stop", action="store_true")
+    b.set_defaults(func=cmd_beat)
 
     args = ap.parse_args(argv)
     args.func(args)

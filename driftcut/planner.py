@@ -9,7 +9,7 @@ import json
 import os
 import re
 
-GRADES = ["none", "punchy", "cinematic", "neon_night", "black_white", "vintage"]
+GRADES = ["none", "punchy", "cinematic", "neon_night", "black_white", "vintage", "gritty"]
 ASPECTS = ["16:9", "9:16", "1:1", "4:5"]
 EFFECTS = ["none", "flash", "zoom_punch", "shake"]
 
@@ -133,7 +133,7 @@ def plan_heuristic(prompt: str, summary: dict, music: dict | None) -> dict:
     grade = "punchy"
     for key, g in (("cinematic", "cinematic"), ("film", "cinematic"), ("night", "neon_night"), ("neon", "neon_night"),
                    ("black and white", "black_white"), ("b&w", "black_white"), ("vintage", "vintage"),
-                   ("retro", "vintage"), ("vhs", "vintage"), ("no grade", "none"), ("natural", "none")):
+                   ("retro", "vintage"), ("gritty", "gritty"), ("boom bap", "gritty"), ("raw", "gritty"), ("vhs", "vintage"), ("no grade", "none"), ("natural", "none")):
         if key in p:
             grade = g
             break

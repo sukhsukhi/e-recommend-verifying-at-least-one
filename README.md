@@ -1,6 +1,6 @@
 # driftcut 🏎️💨
 
-AI auto-editor for **RC drift footage**. Point it at a folder of clips, tell it what you want in plain English, get a finished edit.
+AI auto-editor for **1/10 scale RC drift footage**. Point it at a folder of clips, tell it what you want in plain English, get a finished edit.
 
 ```bash
 driftcut edit ./clips -p "15s hype TikTok, slow-mo on the best drift, title 'SUNDAY SESH', @mycrew" -m song.mp3
@@ -50,11 +50,11 @@ driftcut render edit.plan.json
 | Length | "15 seconds", "1 min" |
 | Pace | "hype", "fast", "aggressive" vs "chill", "cinematic", "smooth" |
 | Slow motion | "slow-mo on the best drift", "slow-mo ending" |
-| Look | "cinematic", "neon / night", "black and white", "vintage / VHS", "natural" |
+| Look | "cinematic", "gritty / boom bap", "neon / night", "black and white", "vintage / VHS", "natural" |
 | Text | `title "SUNDAY SESH"`, `@yourhandle` for the outro |
 | Order | "chronological" (default is hook → build-up → best shot last) |
 
-With Claude enabled you can be much more specific, e.g. *"start with the tandem from the montage, only use the red S13, end on the wall tap in slow-mo"*.
+With Claude enabled you can be much more specific, e.g. *"start with the tandem from the montage, only use the blue car, end on the wall tap in slow-mo"*.
 
 ### Options
 
@@ -82,7 +82,13 @@ With Claude enabled you can be much more specific, e.g. *"start with the tandem 
 }
 ```
 
-Effects: `none`, `flash`, `zoom_punch`, `shake`. Grades: `none`, `punchy`, `cinematic`, `neon_night`, `black_white`, `vintage`.
+Effects: `none`, `flash`, `zoom_punch`, `shake`. Grades: `none`, `punchy`, `gritty`, `cinematic`, `neon_night`, `black_white`, `vintage`.
+
+## Original music
+
+No track? `driftcut beat -o beat.wav --bpm 88 --bars 11` makes an original, royalty-free boom bap beat
+(dusty keys, swung drums, vinyl crackle, muffled 1-bar intro then the drop, tape-stop ending). 11 bars at 88 BPM = 30s,
+so use it with `-m beat.wav` and every cut lands on the beat.
 
 ## Tips for drift footage
 

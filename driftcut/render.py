@@ -19,6 +19,8 @@ GRADE_FILTERS = {
     "neon_night": "eq=contrast=1.15:saturation=1.5:brightness=0.02,"
                   "colorbalance=bs=0.15:rs=-0.05:rh=0.12:bh=0.1,vignette=PI/4",
     "black_white": "hue=s=0,eq=contrast=1.25:gamma=0.95,vignette=PI/5",
+    "gritty": "eq=contrast=1.14:saturation=0.92:gamma=0.96,colorbalance=rs=0.03:bs=-0.03:rh=0.04:bh=-0.04,"
+              "unsharp=5:5:0.8,noise=alls=7:allf=t,vignette=PI/4.5",
     "vintage": "curves=preset=vintage,noise=alls=8:allf=t,vignette=PI/4",
 }
 
