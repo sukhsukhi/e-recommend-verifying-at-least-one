@@ -86,9 +86,10 @@ def render_segment(seg: dict, clip: ClipInfo, out: Path, plan: dict, fps: int, w
     if clip.hdr:  # iPhone HDR (HLG) -> normal SDR colours, otherwise it looks washed out / dark on Instagram
         vf.append(HDR_TO_SDR)
     vf.append(f"setpts=PTS/{seg['speed']}")
-    if seg["speed"] < 0.95 and smooth_slowmo:
-        vf.append(f"minterpolate=fps={fps}:mi_mode=mci:mc_mode=aobmc:vsbmc=1")
-    vf.append(f"fps={fps}")
+    # slow-mo from <50fps footage would stutter: interpolate in-between frames (done after downscaling, below)
+    interp = seg["speed"] < 0.95 and (smooth_slowmo or clip.fps * seg["speed"] < fps - 1)
+    if not interp:
+        vf.append(f"fps={fps}")
     effect = seg["effect"]
     if seg.get("trim_top"):  # cut feet/spectators off the top edge; scaling below refills the frame
         f = float(seg["trim_top"])
@@ -100,6 +101,8 @@ def render_segment(seg: dict, clip: ClipInfo, out: Path, plan: dict, fps: int, w
         vf.append(f"crop={W}:{H}:(iw-{W})/2+{amp}*sin(t*55)*exp(-4*t):(ih-{H})/2+{amp}*cos(t*47)*exp(-4*t)")
     else:
         vf.append(f"crop={W}:{H}")
+    if interp:
+        vf.append(f"minterpolate=fps={fps}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1")
     grade = GRADE_FILTERS.get(plan["grade"], "")
     if grade:
         vf.append(grade)
