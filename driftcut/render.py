@@ -91,6 +91,10 @@ def render_segment(seg: dict, clip: ClipInfo, out: Path, plan: dict, fps: int, w
     if not interp:
         vf.append(f"fps={fps}")
     effect = seg["effect"]
+    if seg.get("zoom", 1) > 1.01:  # punch in on the car (4K sources can zoom ~2x and stay full-HD sharp)
+        z = float(seg["zoom"])
+        fx, fy = seg.get("focus", (0.5, 0.5))
+        vf.append(f"crop=iw/{z:.3f}:ih/{z:.3f}:(iw-iw/{z:.3f})*{fx:.3f}:(ih-ih/{z:.3f})*{fy:.3f}")
     if seg.get("trim_top"):  # cut feet/spectators off the top edge; scaling below refills the frame
         f = float(seg["trim_top"])
         vf.append(f"crop=iw:ih*{1 - f:.3f}:0:ih*{f:.3f}")

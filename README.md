@@ -110,7 +110,7 @@ With Claude enabled you can be much more specific, e.g. *"start with the tandem 
 }
 ```
 
-Effects: `none`, `flash`, `zoom_punch`, `shake`. Add `"trim_top": 0.2` to a shot to crop spectators' feet off the top edge. Grades: `none`, `punchy`, `gritty`, `cinematic`, `neon_night`, `black_white`, `vintage`.
+Effects: `none`, `flash`, `zoom_punch`, `shake`. Add `"trim_top": 0.2` to a shot to crop spectators' feet off the top edge, or `"zoom": 2, "focus": [0.7, 0.4]` to punch in on a far-away car (4K footage stays full-HD sharp up to 2x). Grades: `none`, `punchy`, `gritty`, `cinematic`, `neon_night`, `black_white`, `vintage`.
 
 ## Original music
 
