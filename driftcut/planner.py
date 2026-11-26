@@ -9,7 +9,7 @@ import json
 import os
 import re
 
-GRADES = ["none", "punchy", "cinematic", "neon_night", "black_white", "vintage", "gritty", "natural"]
+GRADES = ["none", "punchy", "cinematic", "neon_night", "black_white", "vintage", "gritty", "natural", "clean"]
 ASPECTS = ["16:9", "9:16", "1:1", "4:5"]
 EFFECTS = ["none", "flash", "zoom_punch", "shake"]
 

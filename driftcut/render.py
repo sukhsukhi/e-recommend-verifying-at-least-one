@@ -19,6 +19,8 @@ GRADE_FILTERS = {
     "neon_night": "eq=contrast=1.15:saturation=1.5:brightness=0.02,"
                   "colorbalance=bs=0.15:rs=-0.05:rh=0.12:bh=0.1,vignette=PI/4",
     "black_white": "hue=s=0,eq=contrast=1.25:gamma=0.95,vignette=PI/5",
+    "clean": "eq=contrast=1.07:saturation=1.1:gamma=1.02:brightness=0.01,"
+             "colorbalance=rs=0.02:bs=-0.02:rh=0.03:bh=-0.02,unsharp=5:5:0.4",
     "natural": "eq=saturation=1.06:contrast=1.03,unsharp=5:5:0.5",
     "gritty": "eq=contrast=1.14:saturation=0.92:gamma=0.96,colorbalance=rs=0.03:bs=-0.03:rh=0.04:bh=-0.04,"
               "unsharp=5:5:0.8,noise=alls=7:allf=t,vignette=PI/4.5",
@@ -130,7 +132,7 @@ def render_segment(seg: dict, clip: ClipInfo, out: Path, plan: dict, fps: int, w
          f"aresample=48000,aformat=channel_layouts=stereo"
 
     cmd = ["ffmpeg", "-y", "-v", "error", "-ss", f"{seg['start']:.3f}", "-t", f"{src_len:.3f}", "-i", clip.path]
-    if clip.has_audio:
+    if clip.has_audio and not plan.get("mute"):
         filt = ["-filter_complex", f"[0:v]{','.join(vf)}[v];[0:a]{af}[a]", "-map", "[v]", "-map", "[a]"]
     else:
         cmd += ["-f", "lavfi", "-t", f"{src_len:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]

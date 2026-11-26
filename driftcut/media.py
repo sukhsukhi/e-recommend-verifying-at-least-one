@@ -48,7 +48,7 @@ def probe(path: Path, clip_id: str) -> ClipInfo:
     v = next((s for s in data["streams"] if s["codec_type"] == "video"), None)
     if v is None:
         raise ValueError(f"{path} has no video stream")
-    a = any(s["codec_type"] == "audio" for s in data["streams"])
+    a = any(s["codec_type"] == "audio" and s.get("codec_name") not in (None, "", "none") for s in data["streams"])
     num, _, den = v.get("avg_frame_rate", "30/1").partition("/")
     fps = float(num) / float(den or 1) if float(den or 1) else 30.0
     w, h = int(v["width"]), int(v["height"])
