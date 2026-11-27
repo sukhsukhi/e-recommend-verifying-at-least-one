@@ -235,3 +235,10 @@ td.r, th.r { text-align: right; }
 .hero-logo { display: block; width: min(100%, 420px); margin: 6px auto 4px; filter: drop-shadow(0 6px 24px rgba(239,10,30,.25)); }
 .chip.accent { color: #ff4b58; border-color: #5c0f17; }
 body[data-view=home] .topbar .logo { display: none; }
+.modal.confirm { z-index: 70; align-items: center; }
+.modal.confirm .sheet { border-radius: 18px; max-width: 420px; margin: 16px; }
+.sync-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--muted); vertical-align: 1px; flex: none; }
+.sync-dot[data-s=synced] { background: var(--good); }
+.sync-dot[data-s=saving], .sync-dot[data-s=loading] { background: var(--warn); }
+.sync-dot[data-s=offline], .sync-dot[data-s=error] { background: var(--bad); }
+.topbar .sync-dot[data-s=local] { display: none; }

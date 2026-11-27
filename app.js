@@ -43,9 +43,101 @@ function load() {
   } catch (e) { console.error(e); }
   return defaultState();
 }
-function save() {
-  try { localStorage.setItem(KEY, JSON.stringify(S)); }
-  catch (e) { alert('Could not save — storage may be full. Please make a backup.'); }
+function saveLocal() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* storage blocked or full: cloud copy still saves */ } }
+function save() { saveLocal(); if (Sync.db) { Sync.dirty = true; scheduleFlush(); } }
+
+/* ---------- cloud sync (when opened as a Claude page) ----------
+   Data is split into documents per list (and chunks of 500 rows) under the "track" collection.
+   Only documents whose content changed are written. */
+const SYNC_KEYS = ['accounts', 'sessions', 'entries', 'drivers', 'txns', 'items', 'moves', 'tasks'];
+const CHUNK = 500;
+const Sync = { db: null, status: 'local', dirty: false, writing: false, written: {}, timer: null, pendingRemote: null, loaded: false };
+function setSync(status) { Sync.status = status; const el = document.getElementById('syncDot'); if (el) { el.dataset.s = status; el.title = syncText(); } const t = document.getElementById('syncText'); if (t) t.textContent = syncText(); }
+function syncText() {
+  return { local: 'Saved on this device only', loading: 'Connecting to your Claude account…', saving: 'Saving…', synced: 'Saved to your Claude account', offline: 'Can\'t reach your account — changes are kept on this device and will save when back online', error: 'Last save failed — will retry on your next change' }[Sync.status];
+}
+function docsFor(st) {
+  const out = { settings: { v: st.settings } }; const meta = { version: 1, chunks: {} };
+  for (const k of SYNC_KEYS) {
+    const arr = st[k] || []; const n = Math.max(1, Math.ceil(arr.length / CHUNK)); meta.chunks[k] = n;
+    for (let i = 0; i < n; i++) out[`${k}_${i}`] = { items: arr.slice(i * CHUNK, (i + 1) * CHUNK) };
+  }
+  out.meta = meta; return out;
+}
+function fromDocs(docs) {
+  const meta = docs.meta; if (!meta || !meta.chunks) return null;
+  const base = defaultState(); const st = { ...base, settings: { ...base.settings, ...(docs.settings?.v || {}) } };
+  for (const k of SYNC_KEYS) {
+    const items = []; const n = meta.chunks[k] || 0;
+    for (let i = 0; i < n; i++) { const d = docs[`${k}_${i}`]; if (!d) return null; items.push(...(d.items || [])); }
+    st[k] = items;
+  }
+  return st;
+}
+function scheduleFlush() { clearTimeout(Sync.timer); Sync.timer = setTimeout(flush, 700); }
+async function flush() {
+  if (!Sync.db || !Sync.loaded) return;
+  if (Sync.writing) { Sync.dirty = true; return; }
+  Sync.writing = true; Sync.dirty = false; setSync('saving');
+  const col = Sync.db.collection('track');
+  const put = async (id, body) => {
+    const j = JSON.stringify(body); if (Sync.written[id] === j) return;
+    try { await col.doc(id).set(body); }
+    catch (e) { if (e && e.code === 'unavailable') { await new Promise(r => setTimeout(r, 800 + Math.random() * 1200)); await col.doc(id).set(body); } else throw e; }
+    Sync.written[id] = j;
+  };
+  try {
+    const docs = docsFor(S);
+    for (const [id, body] of Object.entries(docs)) if (id !== 'meta') await put(id, body);
+    await put('meta', docs.meta);
+    for (const id of Object.keys(Sync.written)) if (!(id in docs)) { await col.doc(id).delete(); delete Sync.written[id]; }
+    setSync('synced');
+  } catch (e) {
+    Sync.dirty = true; setSync('error');
+    toast(e && e.code === 'quota_exceeded' ? 'Your account storage is full — download a backup and remove old data' : 'Couldn\'t save to your account — will retry');
+  } finally {
+    Sync.writing = false;
+    if (Sync.dirty && Sync.status !== 'error') scheduleFlush();
+  }
+}
+function applyRemote(remote) { S = remote; saveLocal(); render(); }
+async function startSync() {
+  if (typeof window.claude === 'undefined' || !window.claude.use) return;
+  let db = null; try { db = await window.claude.use('db'); } catch (e) { db = null; }
+  if (!db) { setSync('local'); return; }
+  Sync.db = db; setSync('loading');
+  let timer = setTimeout(() => { if (!Sync.loaded) setSync('offline'); }, 10000);
+  db.collection('track').onSnapshot(snap => {
+    if (snap.metadata.hasPendingWrites || Sync.writing || Sync.dirty) return;
+    const docs = {}; snap.docs.forEach(d => { docs[d.id] = d.data(); });
+    if (!docs.meta) {
+      if (snap.metadata.fromCache || Sync.loaded) return;
+      // Account store is empty: upload whatever is on this device (if anything)
+      clearTimeout(timer); Sync.loaded = true;
+      if (S.sessions.length || S.items.length || S.txns.length || S.drivers.length) { Sync.dirty = true; flush(); } else setSync('synced');
+      return;
+    }
+    const remote = fromDocs(docs); if (!remote) return; // another device is mid-save
+    Sync.written = {}; for (const id in docs) Sync.written[id] = JSON.stringify(docs[id]);
+    if (!snap.metadata.fromCache) { clearTimeout(timer); Sync.loaded = true; setSync('synced'); }
+    if (JSON.stringify(remote) !== JSON.stringify(S)) {
+      if (document.getElementById('modal').classList.contains('open')) Sync.pendingRemote = remote; else applyRemote(remote);
+    }
+  }, () => { clearTimeout(timer); setSync('offline'); });
+}
+
+/* In-page confirm (browser dialogs are blocked inside Claude) */
+function ask(msg, { ok = 'OK', danger = false, input = null } = {}) {
+  return new Promise(res => {
+    const c = document.getElementById('confirm');
+    c.innerHTML = `<div class="sheet"><p style="margin:4px 0 12px;font-size:16px">${esc(msg)}</p>${input ? `<input id="askInput" autocomplete="off" placeholder="${esc(input)}">` : ''}
+      <div class="form-actions"><span class="grow"></span><button type="button" class="btn ghost" data-r="0">Cancel</button><button type="button" class="btn ${danger ? 'danger' : 'primary'}" data-r="1">${esc(ok)}</button></div></div>`;
+    c.classList.add('open');
+    c.querySelectorAll('[data-r]').forEach(b => b.onclick = () => {
+      const yes = b.dataset.r === '1'; const val = input ? document.getElementById('askInput').value : null;
+      c.classList.remove('open'); c.innerHTML = ''; res(input ? (yes ? val : null) : yes);
+    });
+  });
 }
 
 /* ---------- helpers ---------- */
@@ -202,20 +294,24 @@ function openForm({ title, fields, onSave, onDelete, saveLabel, onReady }) {
     }
     return o;
   };
-  form.onsubmit = e => {
+  form.onsubmit = async e => {
     e.preventDefault();
     for (const f of flat) if (f.required) { const el = form.elements[f.name]; if (!el.value.trim()) { el.focus(); toast(`${f.label} is required`); return; } }
-    if (onSave(values(), form) === false) return;
+    if ((await onSave(values(), form)) === false) return;
     save(); closeModal(); render();
   };
   m.querySelectorAll('[data-close]').forEach(b => b.onclick = closeModal);
   const del = m.querySelector('[data-del]');
-  if (del) del.onclick = () => { if (confirm('Delete this? This cannot be undone.')) { onDelete(); save(); closeModal(); render(); } };
+  if (del) del.onclick = async () => {
+    if (!(await ask('Delete this? This can\'t be undone.', { ok: 'Delete', danger: true }))) return;
+    if ((await onDelete()) === false) return;
+    save(); closeModal(); render();
+  };
   if (onReady) onReady(form);
   const first = form.querySelector('input:not([type=checkbox]):not([type=date]):not([type=time]), select, textarea');
   if (first && matchMedia('(min-width: 640px)').matches) first.focus();
 }
-function closeModal() { const m = $('#modal'); m.classList.remove('open'); m.setAttribute('aria-hidden', 'true'); m.innerHTML = ''; }
+function closeModal() { const m = $('#modal'); m.classList.remove('open'); m.setAttribute('aria-hidden', 'true'); m.innerHTML = ''; if (Sync.pendingRemote) { const r = Sync.pendingRemote; Sync.pendingRemote = null; applyRemote(r); } }
 $('#modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
 
@@ -273,9 +369,10 @@ function entryForm(sessionId, e, presetDriver) {
       form.elements.type.onchange = () => { const t = types.find(t => t.name === form.elements.type.value); if (t) form.elements.amount.value = t.fee; };
       form.elements.driver.onchange = () => { const d = S.drivers.find(x => x.name.toLowerCase() === form.elements.driver.value.trim().toLowerCase()); if (d) form.elements.waiver.checked = !!d.waiver; };
     },
-    onSave: v => {
+    onSave: async v => {
+      const existing = S.drivers.find(x => x.name.toLowerCase() === v.driver.toLowerCase());
+      if (isNew && existing && S.entries.some(x => x.sessionId === sessionId && x.driverId === existing.id) && !(await ask(`${existing.name} is already booked in on this day. Add them again?`, { ok: 'Add again' }))) return false;
       const d = findOrCreateDriver(v.driver);
-      if (isNew && S.entries.some(x => x.sessionId === sessionId && x.driverId === d.id) && !confirm(`${d.name} is already booked in on this day. Add again?`)) return false;
       if (v.waiver && !d.waiver) d.waiverDate = today();
       d.waiver = v.waiver;
       Object.assign(e, { driverId: d.id, type: v.type, amount: v.amount === '' ? 0 : v.amount, method: v.method, note: v.note });
@@ -300,8 +397,8 @@ function itemForm(it) {
       { name: 'archived', label: 'No longer sold (hide from lists)', type: 'checkbox', value: it.archived },
     ],
     onSave: v => { Object.assign(it, v); if (isNew) S.items.push(it); },
-    onDelete: isNew ? null : () => {
-      if (S.moves.some(m => m.itemId === it.id) && !confirm('This item has buy/sell history. Deleting it also removes that money from your accounts. Tip: tick "No longer sold" instead. Delete anyway?')) return;
+    onDelete: isNew ? null : async () => {
+      if (S.moves.some(m => m.itemId === it.id) && !(await ask('This item has buy/sell history. Deleting it also removes that money from your accounts. Tip: tick "No longer sold" instead. Delete anyway?', { ok: 'Delete anyway', danger: true }))) return false;
       S.moves = S.moves.filter(m => m.itemId !== it.id); S.items = S.items.filter(x => x.id !== it.id); go('#stock');
     },
   });
@@ -330,9 +427,9 @@ function sellForm(sessionId, itemId, m) {
       form.elements.itemId.onchange = () => { const it = byId(S.items, form.elements.itemId.value); form.elements.unit.value = it.price; upd(); };
       form.elements.qty.oninput = form.elements.unit.oninput = upd; upd();
     },
-    onSave: v => {
+    onSave: async v => {
       const it = byId(S.items, v.itemId);
-      if (isNew && itemQty(it) < v.qty && !confirm(`Only ${itemQty(it)} of ${it.name} in stock. Sell anyway?`)) return false;
+      if (isNew && itemQty(it) < v.qty && !(await ask(`Only ${itemQty(it)} of ${it.name} in stock. Sell anyway?`, { ok: 'Sell anyway' }))) return false;
       const d = v.driver ? findOrCreateDriver(v.driver) : null;
       Object.assign(m, { itemId: v.itemId, qty: v.qty || 1, unit: v.unit, method: v.method, date: v.date || today(), sessionId: v.sessionId, driverId: d?.id || '' });
       if (isNew) { m.cost = num(it.cost); S.moves.push(m); }
@@ -464,8 +561,8 @@ function driverForm(d) {
       if (v.waiver && !d.waiver) d.waiverDate = today();
       Object.assign(d, v); if (isNew) S.drivers.push(d);
     },
-    onDelete: isNew ? null : () => {
-      if (S.entries.some(e => e.driverId === d.id) && !confirm('This driver has entries on track days. Deleting removes those entries (and their money) too. Continue?')) return;
+    onDelete: isNew ? null : async () => {
+      if (S.entries.some(e => e.driverId === d.id) && !(await ask('This driver has entries on track days. Deleting removes those entries (and their money) too. Continue?', { ok: 'Delete', danger: true }))) return false;
       S.entries = S.entries.filter(e => e.driverId !== d.id); S.drivers = S.drivers.filter(x => x.id !== d.id); go('#drivers');
     },
   });
@@ -537,7 +634,7 @@ views.home = () => {
   if (owed.length) alerts.push(`<div class="alert" data-go="#drivers?owed=1">💷 <div class="grow"><b>${money(sum(owed, e => e.amount))} owed to you</b><div class="small muted">${owed.length} unpaid entr${owed.length > 1 ? 'ies' : 'y'}</div></div>›</div>`);
   if (dueTasks.length) alerts.push(`<div class="alert bad" data-go="#tasks">🔧 <div class="grow"><b>${dueTasks.length} job${dueTasks.length > 1 ? 's' : ''} due</b><div class="small muted">${esc(dueTasks.slice(0, 3).map(t => t.title).join(', '))}</div></div>›</div>`);
   const lb = S.settings.lastBackup; const hasData = S.sessions.length || S.items.length || S.txns.length;
-  if (hasData && (!lb || daysBetween(lb.slice(0, 10), today()) >= 7)) alerts.push(`<div class="alert info" data-go="#settings">💾 <div class="grow"><b>Time for a backup</b><div class="small muted">${lb ? 'Last backup ' + fmtDate(lb.slice(0, 10)) : 'You have never backed up'} — your data lives only on this device</div></div>›</div>`);
+  if (hasData && (!lb || daysBetween(lb.slice(0, 10), today()) >= (Sync.db ? 30 : 7))) alerts.push(`<div class="alert info" data-go="#settings">💾 <div class="grow"><b>Time for a backup</b><div class="small muted">${lb ? 'Last backup ' + fmtDate(lb.slice(0, 10)) : 'You have never backed up'}${Sync.db ? '' : ' — your data lives only on this device'}</div></div>›</div>`);
 
   return `
   <img class="hero-logo" src="icons/logo.png" alt="Sector13 RC Drift">
@@ -826,7 +923,7 @@ views.more = () => {
     ${link('#tasks', '🔧', 'Jobs & maintenance', `${openTasks().length} open`)}
     ${link('#settings', '⚙️', 'Settings & backup', 'Prices, accounts, categories, backup/restore')}
   </div>
-  <p class="small muted" style="margin-top:18px;text-align:center">${esc(S.settings.name)} Track Manager · data saved on this device</p>`;
+  <p class="small muted" style="margin-top:18px;text-align:center"><span class="sync-dot" data-s="${Sync.status}"></span> ${esc(syncText())}</p>`;
 };
 
 views.settings = () => {
@@ -847,7 +944,8 @@ views.settings = () => {
   </div>
   <h2>Backup & restore</h2>
   <div class="card">
-    <p class="small" style="margin-top:0">Everything is stored on this device only. Download a backup file regularly and keep it somewhere safe (email it to yourself, Google Drive, iCloud). ${st.lastBackup ? `<br><b>Last backup: ${fmtDate(st.lastBackup.slice(0, 10))}</b>` : '<br><b class="warn">No backup made yet.</b>'}</p>
+    <p class="small" style="margin-top:0"><span class="sync-dot" data-s="${Sync.status}"></span> <b id="syncText">${esc(syncText())}</b></p>
+    <p class="small">${Sync.db ? 'Your data is saved to your Claude account, so it is safe if you clear your browser or change phone. A backup file is still a good idea once a month.' : 'Everything is stored on this device only. Download a backup file regularly and keep it somewhere safe (email it to yourself, Google Drive, iCloud).'} ${st.lastBackup ? `<br><b>Last backup: ${fmtDate(st.lastBackup.slice(0, 10))}</b>` : '<br><b class="warn">No backup made yet.</b>'}</p>
     <div class="btns"><button class="btn primary" data-act="backup">⬇ Download backup</button><label class="btn">⬆ Restore from file<input type="file" accept=".json,application/json" id="restoreFile" hidden></label></div>
   </div>
   <h2>Danger zone</h2>
@@ -857,7 +955,15 @@ views.settings = () => {
 
 /* ---------- CSV ---------- */
 function csv(rows) { return rows.map(r => r.map(v => { v = String(v ?? ''); return /[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; }).join(',')).join('\n'); }
-function download(name, text, type = 'text/csv') {
+async function download(name, text, type = 'text/csv') {
+  if (typeof window.claude !== 'undefined' && window.claude.use) {
+    const dl = await window.claude.use('downloads').catch(() => null);
+    if (dl) {
+      try { await dl.save({ filename: name, data: text }); toast('File saved'); }
+      catch (e) { if (e && e.code !== 'declined') toast(e && e.code === 'host_unavailable' ? 'This app can\'t save files — open the page in a browser to download' : 'Couldn\'t save the file'); }
+      return;
+    }
+  }
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name;
   document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
 }
@@ -903,18 +1009,24 @@ function loadDemo() {
 const TITLES = { home: '', days: 'Track days', money: 'Money', stock: 'Stock', more: 'More', drivers: 'Drivers', reports: 'Reports', tasks: 'Jobs & maintenance', settings: 'Settings' };
 const TAB_OF = { day: 'days', item: 'stock', driver: 'more', drivers: 'more', reports: 'more', tasks: 'more', settings: 'more' };
 function setTitle(t) { $('#pageTitle').textContent = t; }
-function go(hash) { if (location.hash === hash) render(); else location.hash = hash; }
+// In-app router (no URL hash, so it works inside Claude's page viewer too)
+let route = 'home'; const backStack = [];
+function go(r, opts = {}) {
+  r = String(r).replace(/^#/, '') || 'home';
+  if (opts.tab) backStack.length = 0; else if (!opts.replace && r !== route) backStack.push(route);
+  route = r; render();
+}
 function parseHash() {
-  const h = location.hash.slice(1) || 'home';
+  const h = route || 'home';
   const [path, qs] = h.split('?'); const [view, id] = path.split('/');
   return { view: views[view] ? view : 'home', id, q: new URLSearchParams(qs || '') };
 }
 function render() {
   const { view, id, q } = parseHash();
   setTitle(view in TITLES ? TITLES[view] : S.settings.name);
-  const scroll = render._last === location.hash ? window.scrollY : 0;
+  const scroll = render._last === route ? window.scrollY : 0;
   $('#app').innerHTML = views[view](q, id);
-  render._last = location.hash;
+  render._last = route;
   document.body.dataset.view = view;
   window.scrollTo(0, scroll);
   document.querySelectorAll('.tabbar a').forEach(a => a.classList.toggle('active', a.dataset.tab === (TAB_OF[view] || view)));
@@ -922,18 +1034,18 @@ function render() {
   bindViewInputs();
 }
 function bindViewInputs() {
-  const ss = $('#stockSearch'); if (ss) ss.oninput = debounce(() => { const q = parseHash().q; q.set('q', ss.value); history.replaceState(null, '', '#stock?' + q); render(); const n = $('#stockSearch'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250);
-  const ds = $('#driverSearch'); if (ds) ds.oninput = debounce(() => { const q = parseHash().q; q.set('q', ds.value); history.replaceState(null, '', '#drivers?' + q); render(); const n = $('#driverSearch'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250);
+  const ss = $('#stockSearch'); if (ss) ss.oninput = debounce(() => { const q = parseHash().q; q.set('q', ss.value); go('stock?' + q, { replace: true }); const n = $('#stockSearch'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250);
+  const ds = $('#driverSearch'); if (ds) ds.oninput = debounce(() => { const q = parseHash().q; q.set('q', ds.value); go('drivers?' + q, { replace: true }); const n = $('#driverSearch'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250);
   document.querySelectorAll('[data-set]').forEach(el => el.onchange = () => { S.settings[el.dataset.set] = el.value.trim() || (el.dataset.set === 'currency' ? '£' : 'Sector13'); save(); toast('Saved'); render(); });
   document.querySelectorAll('[data-setlist]').forEach(el => el.onchange = () => { const list = el.value.split(',').map(x => x.trim()).filter(Boolean); if (list.length) { S.settings[el.dataset.setlist] = list; save(); toast('Saved'); } });
   const rf = $('#restoreFile'); if (rf) rf.onchange = () => {
     const f = rf.files[0]; if (!f) return;
-    f.text().then(t => {
+    f.text().then(async t => {
       const d = JSON.parse(t);
-      if (!d.sessions || !d.accounts) throw new Error('Not a Sector13 backup');
-      if (!confirm(`Restore backup with ${d.sessions.length} track days, ${(d.drivers || []).length} drivers and ${(d.items || []).length} stock items? This replaces what is on this device.`)) return;
+      if (!d.sessions || !d.accounts) throw new Error('that file is not a Sector13 backup');
+      if (!(await ask(`Restore backup with ${d.sessions.length} track days, ${(d.drivers || []).length} drivers and ${(d.items || []).length} stock items? This replaces your current data.`, { ok: 'Restore', danger: true }))) return;
       const base = defaultState(); S = { ...base, ...d, settings: { ...base.settings, ...d.settings } }; save(); toast('Backup restored'); go('#home');
-    }).catch(err => alert('Could not restore: ' + err.message));
+    }).catch(err => toast('Could not restore: ' + err.message)).finally(() => { rf.value = ''; });
   };
 }
 function debounce(fn, ms) { let t; return () => { clearTimeout(t); t = setTimeout(fn, ms); }; }
@@ -942,6 +1054,8 @@ document.addEventListener('change', e => {
   const sel = e.target.closest('select[data-nav]'); if (sel) go(sel.dataset.nav + encodeURIComponent(sel.value));
 });
 document.addEventListener('click', e => {
+  const link = e.target.closest('a[href^="#"]');
+  if (link) { e.preventDefault(); go(link.getAttribute('href'), { tab: !!link.closest('.tabbar') }); return; }
   const act = e.target.closest('[data-act]');
   if (act && $('#app').contains(act)) {
     e.stopPropagation(); const id = act.dataset.id;
@@ -973,9 +1087,9 @@ document.addEventListener('click', e => {
       editTask: () => taskForm(byId(S.tasks, id)),
       toggleTask: () => { const t = byId(S.tasks, id); t.done = act.checked; t.doneDate = t.done ? today() : ''; save(); setTimeout(render, 150); },
       csv: () => exportCsv(act.dataset.what, act.dataset.p === 'all' ? '' : act.dataset.p),
-      backup: () => { S.settings.lastBackup = new Date().toISOString(); save(); download(`sector13-backup-${today()}.json`, JSON.stringify(S, null, 1), 'application/json'); toast('Backup downloaded'); render(); },
-      demo: () => { if (confirm('Replace everything with example data?')) { loadDemo(); save(); go('#home'); toast('Example data loaded'); } },
-      wipe: () => { if (confirm('Erase ALL data on this device? Make a backup first!') && prompt('Type ERASE to confirm') === 'ERASE') { S = defaultState(); save(); go('#home'); toast('All data erased'); } },
+      backup: async () => { await download(`sector13-backup-${today()}.json`, JSON.stringify(S, null, 1), 'application/json'); S.settings.lastBackup = new Date().toISOString(); save(); render(); },
+      demo: async () => { if (await ask('Replace everything with example data?', { ok: 'Load example data', danger: true })) { loadDemo(); save(); go('#home'); toast('Example data loaded'); } },
+      wipe: async () => { const v = await ask('Erase ALL data? Download a backup first. Type ERASE to confirm.', { ok: 'Erase everything', danger: true, input: 'ERASE' }); if (v === 'ERASE') { S = defaultState(); save(); go('#home'); toast('All data erased'); } else if (v !== null) toast('Not erased — type ERASE exactly'); },
       addEntryType: () => entryTypeForm(),
       editEntryType: () => entryTypeForm(+act.dataset.i),
       addAccount: () => accountForm(),
@@ -1008,9 +1122,9 @@ function accountForm(a) {
     onDelete: isNew || used || ['cash', 'bank'].includes(a.id) ? null : () => { S.accounts = S.accounts.filter(x => x.id !== a.id); } });
 }
 
-$('#backBtn').onclick = () => history.length > 1 ? history.back() : go('#home');
+$('#backBtn').onclick = () => { route = backStack.pop() || 'home'; render(); };
 $('#quickBtn').onclick = quickAdd;
-window.addEventListener('hashchange', render);
 render();
+startSync();
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
