@@ -540,6 +540,7 @@ views.home = () => {
   if (hasData && (!lb || daysBetween(lb.slice(0, 10), today()) >= 7)) alerts.push(`<div class="alert info" data-go="#settings">💾 <div class="grow"><b>Time for a backup</b><div class="small muted">${lb ? 'Last backup ' + fmtDate(lb.slice(0, 10)) : 'You have never backed up'} — your data lives only on this device</div></div>›</div>`);
 
   return `
+  <img class="hero-logo" src="icons/logo.png" alt="Sector13 RC Drift">
   <div class="grid g3 collapse" style="margin-top:8px">
     <div class="stat hero"><div class="label">Total money</div><div class="value">${money(total)}</div><div class="sub">across all accounts</div></div>
     ${S.accounts.slice(0, 2).map(a => `<div class="stat" data-go="#money?acc=${a.id}"><div class="label">${esc(a.name)}</div><div class="value">${money(b[a.id])}</div></div>`).join('')}
@@ -899,7 +900,7 @@ function loadDemo() {
 }
 
 /* ---------- routing & events ---------- */
-const TITLES = { home: null, days: 'Track days', money: 'Money', stock: 'Stock', more: 'More', drivers: 'Drivers', reports: 'Reports', tasks: 'Jobs & maintenance', settings: 'Settings' };
+const TITLES = { home: '', days: 'Track days', money: 'Money', stock: 'Stock', more: 'More', drivers: 'Drivers', reports: 'Reports', tasks: 'Jobs & maintenance', settings: 'Settings' };
 const TAB_OF = { day: 'days', item: 'stock', driver: 'more', drivers: 'more', reports: 'more', tasks: 'more', settings: 'more' };
 function setTitle(t) { $('#pageTitle').textContent = t; }
 function go(hash) { if (location.hash === hash) render(); else location.hash = hash; }
@@ -910,10 +911,11 @@ function parseHash() {
 }
 function render() {
   const { view, id, q } = parseHash();
-  setTitle(TITLES[view] || S.settings.name);
+  setTitle(view in TITLES ? TITLES[view] : S.settings.name);
   const scroll = render._last === location.hash ? window.scrollY : 0;
   $('#app').innerHTML = views[view](q, id);
   render._last = location.hash;
+  document.body.dataset.view = view;
   window.scrollTo(0, scroll);
   document.querySelectorAll('.tabbar a').forEach(a => a.classList.toggle('active', a.dataset.tab === (TAB_OF[view] || view)));
   $('#backBtn').hidden = !['day', 'item', 'driver', 'drivers', 'reports', 'tasks', 'settings'].includes(view);

@@ -1,6 +1,6 @@
-const CACHE = 'sector13-v1';
+const CACHE = 'sector13-v2';
 const FILES = ['./', './index.html', './styles.css', './app.js', './manifest.webmanifest',
-  './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png'];
+  './icons/logo.png', './icons/logo-small.png', './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
 });
