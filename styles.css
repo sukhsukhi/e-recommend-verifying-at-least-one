@@ -242,3 +242,10 @@ body[data-view=home] .topbar .logo { display: none; }
 .sync-dot[data-s=saving], .sync-dot[data-s=loading] { background: var(--warn); }
 .sync-dot[data-s=offline], .sync-dot[data-s=error] { background: var(--bad); }
 .topbar .sync-dot[data-s=local] { display: none; }
+.seg.wrap { flex-wrap: wrap; }
+.seg.wrap button { flex: 1 1 auto; min-width: 58px; padding: 9px 8px; }
+.seg button.on { background: var(--accent); color: #fff; box-shadow: none; }
+.chip.partner { color: #c4b5fd; border-color: #3b2f63; }
+.toast.has-btn { pointer-events: auto; display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 16px; }
+.toast.has-btn button { border: 0; background: var(--accent); color: #fff; font: inherit; font-weight: 700; padding: 6px 12px; border-radius: 999px; cursor: pointer; }
+.kv dd { white-space: nowrap; }

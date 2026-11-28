@@ -3,7 +3,6 @@
 'use strict';
 
 const KEY = 'sector13-data-v1';
-const SESSION_TYPES = ['Open practice', 'Competition', 'Club night', 'Private hire', 'Beginners / taster', 'Other'];
 
 function defaultState() {
   return {
@@ -19,7 +18,10 @@ function defaultState() {
         { name: 'Free / guest', fee: 0 },
       ],
       incomeCats: ['Track entries', 'Shop sales', 'Private hire', 'Membership', 'Sponsorship', 'Raffle / event', 'Other income'],
-      expenseCats: ['Rent', 'Electricity', 'Track surface / carpet', 'Barriers & layout', 'Equipment', 'Insurance', 'Repairs', 'Marketing', 'Prizes & trophies', 'Cleaning', 'Software & subscriptions', 'Fuel / travel', 'Other expense'],
+      expenseCats: ['Rent', 'Electricity', 'Food & drink for the track', 'Track surface / carpet', 'Barriers & layout', 'Equipment', 'Insurance', 'Repairs', 'Marketing', 'Prizes & trophies', 'Cleaning', 'Software & subscriptions', 'Fuel / travel', 'Other expense'],
+      sessionTypes: ['Open day', 'Open practice', 'Club night', 'Competition', 'Layout day', 'Private hire', 'Beginners / taster', 'Other'],
+      partners: ['Sukh', 'Dylan'],
+      dataVersion: 2,
       stockCats: ['Tyres', 'Pinions', 'Spur gears', 'Bodies', 'Bearings', 'Electronics', 'Batteries', 'Spares', 'Tools', 'Drinks & snacks', 'Merch', 'Other'],
       lastBackup: null,
     },
@@ -36,12 +38,22 @@ function load() {
   try {
     const raw = localStorage.getItem(KEY);
     if (raw) {
-      const d = JSON.parse(raw);
-      const base = defaultState();
-      return { ...base, ...d, settings: { ...base.settings, ...(d.settings || {}) } };
+      const st = mergeState(JSON.parse(raw)); migrate(st); return st;
     }
   } catch (e) { console.error(e); }
   return defaultState();
+}
+// Older saved data has no dataVersion, so it is treated as version 1 and migrated.
+function mergeState(d) { const base = defaultState(); return { ...base, ...d, settings: { ...base.settings, dataVersion: 1, ...(d.settings || {}) } }; }
+function migrate(st) {
+  const s = st.settings; if ((s.dataVersion || 1) >= 2) return false;
+  // v2: day types became editable. Days where the type was typed into the layout box get it moved across.
+  for (const x of st.sessions || []) {
+    const m = s.sessionTypes.find(n => n.toLowerCase() === String(x.layout || '').trim().toLowerCase());
+    if (m) { x.type = m; x.layout = ''; }
+  }
+  if (!s.expenseCats.includes('Food & drink for the track')) s.expenseCats.splice(Math.min(2, s.expenseCats.length), 0, 'Food & drink for the track');
+  s.dataVersion = 2; return true;
 }
 function saveLocal() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* storage blocked or full: cloud copy still saves */ } }
 function save() { saveLocal(); if (Sync.db) { Sync.dirty = true; scheduleFlush(); } }
@@ -65,8 +77,9 @@ function docsFor(st) {
   out.meta = meta; return out;
 }
 function fromDocs(docs) {
+  docs = JSON.parse(JSON.stringify(docs)); // snapshots are frozen; the app edits its own copy
   const meta = docs.meta; if (!meta || !meta.chunks) return null;
-  const base = defaultState(); const st = { ...base, settings: { ...base.settings, ...(docs.settings?.v || {}) } };
+  const st = mergeState({ settings: docs.settings?.v || {} });
   for (const k of SYNC_KEYS) {
     const items = []; const n = meta.chunks[k] || 0;
     for (let i = 0; i < n; i++) { const d = docs[`${k}_${i}`]; if (!d) return null; items.push(...(d.items || [])); }
@@ -118,11 +131,13 @@ async function startSync() {
       return;
     }
     const remote = fromDocs(docs); if (!remote) return; // another device is mid-save
+    const migrated = migrate(remote);
     Sync.written = {}; for (const id in docs) Sync.written[id] = JSON.stringify(docs[id]);
     if (!snap.metadata.fromCache) { clearTimeout(timer); Sync.loaded = true; setSync('synced'); }
     if (JSON.stringify(remote) !== JSON.stringify(S)) {
       if (document.getElementById('modal').classList.contains('open')) Sync.pendingRemote = remote; else applyRemote(remote);
     }
+    if (migrated && !snap.metadata.fromCache) { Sync.dirty = true; scheduleFlush(); }
   }, () => { clearTimeout(timer); setSync('offline'); });
 }
 
@@ -164,14 +179,24 @@ function dateBox(s) {
   const d = toDate(s);
   return `<div class="datebox ${s === today() ? 'today' : ''}"><div class="d">${d.getDate()}</div><div class="m">${d.toLocaleDateString('en-GB', { month: 'short' })}</div></div>`;
 }
+function toastUndo(msg, undo) {
+  const t = $('#toast'); t.innerHTML = `<span>${esc(msg)}</span><button type="button">Undo</button>`; t.classList.add('show', 'has-btn');
+  t.querySelector('button').onclick = () => { undo(); save(); render(); toast('Undone'); };
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show', 'has-btn'), 5000);
+}
 function toast(msg) {
-  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  const t = $('#toast'); t.classList.remove('has-btn'); t.textContent = msg; t.classList.add('show');
   clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), 2000);
 }
 const byId = (arr, id) => arr.find(x => x.id === id);
-const accName = id => id === 'owed' ? 'Owed' : (byId(S.accounts, id)?.name || id);
-const accChip = id => `<span class="chip ${id === 'owed' ? 'owed' : id === 'cash' ? 'cash' : 'bank'}">${esc(accName(id))}</span>`;
-const accOptions = (withOwed) => [...S.accounts.map(a => [a.id, a.name]), ...(withOwed ? [['owed', 'Not paid yet (owed)']] : [])];
+const partners = () => (S.settings.partners && S.settings.partners.length ? S.settings.partners : ['Sukh', 'Dylan']);
+const isPersonal = id => id === 'both' || String(id || '').startsWith('p:');
+const accName = id => id === 'owed' ? 'Unpaid' : id === 'both' ? partners().join(' & ') : id === 'none' ? 'Not track money' : String(id || '').startsWith('p:') ? id.slice(2) : (byId(S.accounts, id)?.name || id);
+const accChip = id => `<span class="chip ${id === 'owed' ? 'owed' : isPersonal(id) ? 'partner' : id === 'cash' ? 'cash' : 'bank'}">${esc(accName(id))}</span>`;
+const accOptions = (withOwed) => [...S.accounts.map(a => [a.id, a.name]), ...(withOwed ? [['owed', 'Unpaid']] : [])];
+// Who paid for an expense or stock: a track account, one partner out of their own pocket, or all partners split equally
+const payerOptions = () => [...S.accounts.map(a => [a.id, a.name]), ...partners().map(p => ['p:' + p, p]), ['both', partners().length === 2 ? 'Both 50/50' : 'All equally']];
+const PAYER_HINT = () => `${partners().map(p => `<b>${esc(p)}</b>`).join(' / ')} = paid out of their own pocket. <b>Both</b> = split equally. It counts towards what each of you has put in.`;
 const driverName = id => byId(S.drivers, id)?.name || 'Unknown driver';
 const sessionLabel = s => s ? `${fmtDate(s.date, { day: 'numeric', month: 'short', year: 'numeric' })} · ${s.type}` : '';
 
@@ -193,7 +218,7 @@ function ledger() {
   for (const m of S.moves) {
     const it = byId(S.items, m.itemId); const total = round2(num(m.qty) * num(m.unit));
     if (m.type === 'sell') L.push({ date: m.date, acc: m.method, amt: total, cat: 'Shop sales', desc: `Sold ${m.qty} × ${it?.name || 'item'}`, sessionId: m.sessionId, src: 'move', id: m.id, itemId: m.itemId });
-    if (m.type === 'buy' && m.method && m.method !== 'none') L.push({ date: m.date, acc: m.method, amt: -total, cat: 'Stock purchases', desc: `Bought ${m.qty} × ${it?.name || 'item'}${m.supplier ? ' — ' + m.supplier : ''}`, src: 'move', id: m.id, itemId: m.itemId });
+    if (m.type === 'buy' && m.method) L.push({ date: m.date, acc: m.method, amt: -total, cat: 'Stock purchases', desc: `Bought ${m.qty} × ${it?.name || 'item'}${m.supplier ? ' — ' + m.supplier : ''}`, src: 'move', id: m.id, itemId: m.itemId });
   }
   for (const t of S.txns) {
     if (t.kind === 'in') L.push({ date: t.date, acc: t.account, amt: num(t.amount), cat: t.category, desc: t.note || t.category, sessionId: t.sessionId, src: 'txn', id: t.id });
@@ -201,6 +226,10 @@ function ledger() {
     else if (t.kind === 'transfer') {
       L.push({ date: t.date, acc: t.account, amt: -num(t.amount), cat: 'Transfer', desc: `To ${accName(t.toAccount)}${t.note ? ' — ' + t.note : ''}`, src: 'txn', id: t.id, transfer: true });
       L.push({ date: t.date, acc: t.toAccount, amt: num(t.amount), cat: 'Transfer', desc: `From ${accName(t.account)}${t.note ? ' — ' + t.note : ''}`, src: 'txn', id: t.id, transfer: true });
+    } else if (t.kind === 'contrib') {
+      L.push({ date: t.date, acc: t.account, amt: num(t.amount), cat: 'Partner money in', desc: `${t.partner} put money in${t.note ? ' — ' + t.note : ''}`, src: 'txn', id: t.id, capital: true });
+    } else if (t.kind === 'draw') {
+      L.push({ date: t.date, acc: t.account, amt: -num(t.amount), cat: 'Partner money out', desc: `${t.partner} took money out — ${t.note || t.category || 'Personal use'}`, src: 'txn', id: t.id, capital: true });
     } else if (t.kind === 'adjust') {
       L.push({ date: t.date, acc: t.account, amt: num(t.amount), cat: 'Cash count adjustment', desc: t.note || 'Count adjustment', src: 'txn', id: t.id, adjust: true });
     }
@@ -214,7 +243,7 @@ function balances(L = ledger()) {
 }
 function inPeriod(date, period) { return !period || period === 'all' || date.startsWith(period); }
 function periodTotals(period, L = ledger()) {
-  const rows = L.filter(r => !r.transfer && inPeriod(r.date, period));
+  const rows = L.filter(r => !r.transfer && !r.capital && inPeriod(r.date, period));
   const income = sum(rows.filter(r => r.amt > 0), r => r.amt);
   const expenses = -sum(rows.filter(r => r.amt < 0), r => r.amt);
   return { rows, income, expenses, net: income - expenses };
@@ -248,6 +277,39 @@ function driverStats(d) {
     owed: sum(ents.filter(e => e.method === 'owed'), e => e.amount), buys,
   };
 }
+// What each partner has put into and taken out of the track
+function partnerStats(period) {
+  const P = partners(); const st = {};
+  P.forEach(p => { st[p] = { paid: 0, deposited: 0, drawn: 0, settled: 0, rows: [] }; });
+  const split = (payer, amt) => payer === 'both' ? P.map(p => [p, amt / P.length]) : String(payer || '').startsWith('p:') && st[payer.slice(2)] ? [[payer.slice(2), amt]] : [];
+  for (const t of S.txns) {
+    if (!inPeriod(t.date, period)) continue; const a = num(t.amount);
+    if (t.kind === 'out') for (const [p, x] of split(t.account, a)) { st[p].paid += x; st[p].rows.push({ p, date: t.date, amt: x, title: t.note || t.category, meta: t.category + (t.account === 'both' ? ` · half of ${money(a)}` : ''), act: 'editTxn', id: t.id }); }
+    if (t.kind === 'contrib' && st[t.partner]) { st[t.partner].deposited += a; st[t.partner].rows.push({ p: t.partner, date: t.date, amt: a, title: t.note || `Put into ${accName(t.account)}`, meta: `Money into ${accName(t.account)}`, act: 'editTxn', id: t.id }); }
+    if (t.kind === 'draw' && st[t.partner]) { st[t.partner].drawn += a; st[t.partner].rows.push({ p: t.partner, date: t.date, amt: -a, title: t.note || t.category || 'Personal use', meta: `Taken from ${accName(t.account)} · ${t.category || 'Personal use'}`, act: 'editTxn', id: t.id }); }
+    if (t.kind === 'settle') {
+      if (st[t.partner]) { st[t.partner].settled += a; st[t.partner].rows.push({ p: t.partner, date: t.date, amt: a, title: `Paid ${t.toPartner} to even up`, meta: t.note || 'Settle-up', act: 'editTxn', id: t.id }); }
+      if (st[t.toPartner]) { st[t.toPartner].settled -= a; st[t.toPartner].rows.push({ p: t.toPartner, date: t.date, amt: -a, title: `Received from ${t.partner} to even up`, meta: t.note || 'Settle-up', act: 'editTxn', id: t.id }); }
+    }
+  }
+  for (const m of S.moves) {
+    if (m.type !== 'buy' || !inPeriod(m.date, period)) continue; const total = num(m.qty) * num(m.unit);
+    for (const [p, x] of split(m.method, total)) { st[p].paid += x; st[p].rows.push({ p, date: m.date, amt: x, title: `Stock: ${m.qty} × ${byId(S.items, m.itemId)?.name || 'item'}`, meta: 'Stock purchase' + (m.method === 'both' ? ` · half of ${money(total)}` : ''), act: 'editMove', id: m.id }); }
+  }
+  for (const p of P) { const x = st[p]; x.net = x.paid + x.deposited - x.drawn + x.settled; x.rows.sort((a, b) => b.date.localeCompare(a.date)); }
+  return st;
+}
+function evenUp(st) {
+  const P = partners(); if (P.length < 2) return '';
+  const avg = sum(P, p => st[p].net) / P.length;
+  if (P.length === 2) {
+    const [a, b] = P; const diff = round2((st[a].net - st[b].net) / 2);
+    if (Math.abs(diff) < 0.01) return 'You have both put in the same amount ✓';
+    return diff > 0 ? `<b>${esc(b)}</b> owes <b>${esc(a)}</b> ${money(diff)} to be even` : `<b>${esc(a)}</b> owes <b>${esc(b)}</b> ${money(-diff)} to be even`;
+  }
+  return P.map(p => { const d = round2(st[p].net - avg); return `${esc(p)}: ${Math.abs(d) < 0.01 ? 'even' : d > 0 ? money(d) + ' over equal share' : money(-d) + ' under equal share'}`; }).join('<br>');
+}
+
 function findOrCreateDriver(name) {
   name = name.trim(); if (!name) return null;
   let d = S.drivers.find(x => x.name.toLowerCase() === name.toLowerCase());
@@ -265,6 +327,11 @@ function fieldHtml(f) {
   const id = 'f_' + f.name; const v = f.value ?? '';
   const req = f.required ? 'required' : '';
   let input;
+  if (f.type === 'seg') {
+    const opts = f.options.map(o => Array.isArray(o) ? o : [o, o]);
+    const cur = opts.some(([ov]) => String(ov) === String(v)) ? v : opts[0][0];
+    return `<div class="field"><label>${esc(f.label)}</label><div class="seg wrap" data-seg="${f.name}">${opts.map(([ov, ol]) => `<button type="button" data-v="${esc(ov)}" class="${String(ov) === String(cur) ? 'on' : ''}">${esc(ol)}</button>`).join('')}</div><input type="hidden" id="${id}" name="${f.name}" value="${esc(cur)}">${f.hint ? `<div class="hint">${f.hint}</div>` : ''}</div>`;
+  }
   if (f.type === 'checkbox') return `<div class="field check"><input type="checkbox" id="${id}" name="${f.name}" ${v ? 'checked' : ''}><label for="${id}">${esc(f.label)}</label></div>`;
   if (f.type === 'select') input = `<select id="${id}" name="${f.name}" ${req}>${f.options.map(o => { const [ov, ol] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(ov)}" ${String(ov) === String(v) ? 'selected' : ''}>${esc(ol)}</option>`; }).join('')}</select>`;
   else if (f.type === 'textarea') input = `<textarea id="${id}" name="${f.name}" placeholder="${esc(f.placeholder || '')}">${esc(v)}</textarea>`;
@@ -277,12 +344,12 @@ function fieldHtml(f) {
   return `<div class="field"><label for="${id}">${esc(f.label)}</label>${input}${f.hint ? `<div class="hint">${f.hint}</div>` : ''}</div>`;
 }
 function flatFields(fields) { return fields.flatMap(f => f.type === 'row' ? flatFields(f.fields) : f.type === 'html' ? [] : [f]); }
-function openForm({ title, fields, onSave, onDelete, saveLabel, onReady }) {
+function openForm({ title, fields, onSave, onDelete, saveLabel, onReady, again }) {
   const m = $('#modal');
   m.innerHTML = `<div class="sheet" role="dialog" aria-modal="true"><div class="sheet-head"><h3>${esc(title)}</h3><button type="button" class="icon-btn" data-close aria-label="Close">✕</button></div>
     <form id="mf" novalidate>${fields.map(fieldHtml).join('')}
     <div class="form-actions">${onDelete ? '<button type="button" class="btn danger" data-del>Delete</button>' : ''}<span class="grow"></span>
-    <button type="button" class="btn ghost" data-close>Cancel</button><button class="btn primary" type="submit">${esc(saveLabel || 'Save')}</button></div></form></div>`;
+    ${again ? '<button class="btn" type="submit" data-again="1">Save + next</button>' : '<button type="button" class="btn ghost" data-close>Cancel</button>'}<button class="btn primary" type="submit">${esc(saveLabel || 'Save')}</button></div></form></div>`;
   m.classList.add('open'); m.setAttribute('aria-hidden', 'false');
   const form = $('#mf');
   const flat = flatFields(fields);
@@ -297,9 +364,16 @@ function openForm({ title, fields, onSave, onDelete, saveLabel, onReady }) {
   form.onsubmit = async e => {
     e.preventDefault();
     for (const f of flat) if (f.required) { const el = form.elements[f.name]; if (!el.value.trim()) { el.focus(); toast(`${f.label} is required`); return; } }
+    const next = again && e.submitter && e.submitter.dataset.again;
     if ((await onSave(values(), form)) === false) return;
     save(); closeModal(); render();
+    if (next) again();
   };
+  m.querySelectorAll('[data-seg]').forEach(g => g.addEventListener('click', ev => {
+    const b = ev.target.closest('button[data-v]'); if (!b) return;
+    g.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+    const inp = form.elements[g.dataset.seg]; inp.value = b.dataset.v; inp.dispatchEvent(new Event('change'));
+  }));
   m.querySelectorAll('[data-close]').forEach(b => b.onclick = closeModal);
   const del = m.querySelector('[data-del]');
   if (del) del.onclick = async () => {
@@ -326,14 +400,14 @@ function openMenu(title, items) {
 
 /* ---------- forms ---------- */
 function sessionForm(s) {
-  const isNew = !s; s = s || { id: uid(), date: today(), type: 'Open practice', start: '10:00', end: '17:00', float: '', status: 'open', notes: '', layout: '', weather: '' };
+  const isNew = !s; s = s || { id: uid(), date: today(), type: S.settings.sessionTypes[0] || 'Open day', start: '10:00', end: '17:00', float: '', status: 'open', notes: '', layout: '', weather: '' };
   openForm({
     title: isNew ? 'New track day' : 'Edit track day',
     fields: [
-      { type: 'row', fields: [{ name: 'date', label: 'Date', type: 'date', value: s.date, required: true }, { name: 'type', label: 'Type', type: 'select', options: SESSION_TYPES, value: s.type }] },
+      { type: 'row', fields: [{ name: 'date', label: 'Date', type: 'date', value: s.date, required: true }, { name: 'type', label: 'Type of day', type: 'select', options: [...new Set([...S.settings.sessionTypes, s.type])], value: s.type }] },
       { type: 'row', fields: [{ name: 'start', label: 'Opens', type: 'time', value: s.start }, { name: 'end', label: 'Closes', type: 'time', value: s.end }] },
       { type: 'row', fields: [{ name: 'float', label: 'Cash float at start', type: 'number', value: s.float, placeholder: '0.00' }, { name: 'status', label: 'Status', type: 'select', options: [['planned', 'Planned'], ['open', 'Open / ran'], ['cancelled', 'Cancelled']], value: s.status }] },
-      { name: 'layout', label: 'Track layout / surface', value: s.layout, placeholder: 'e.g. Layout B, fresh P-tile, swept' },
+      { name: 'layout', label: 'Track layout / surface', value: s.layout, placeholder: 'e.g. Layout B, fresh P-tile, swept', hint: 'Change the list of day types in Settings.' },
       { name: 'notes', label: 'Notes', type: 'textarea', value: s.notes, placeholder: 'Weather, incidents, feedback, what to change next time…' },
     ],
     onSave: v => {
@@ -360,8 +434,9 @@ function entryForm(sessionId, e, presetDriver) {
     title: isNew ? 'Add driver entry' : 'Edit entry',
     fields: [
       { name: 'driver', label: 'Driver name', value: d0?.name || '', list: names, required: true, placeholder: 'Start typing…' },
-      { type: 'row', fields: [{ name: 'type', label: 'Entry type', type: 'select', options: types.map(t => [t.name, `${t.name} (${money(t.fee)})`]), value: e.type }, { name: 'amount', label: 'Amount paid', type: 'number', value: e.amount }] },
-      { name: 'method', label: 'Paid by', type: 'select', options: accOptions(true), value: e.method, hint: 'Card or bank transfer → choose Bank. “Owed” is tracked until they pay.' },
+      { name: 'type', label: 'Entry', type: 'seg', options: types.map(t => [t.name, `${t.name} ${money(t.fee).replace('.00', '')}`]), value: e.type },
+      { name: 'method', label: 'Paid by', type: 'seg', options: accOptions(true), value: e.method, hint: 'Card or bank transfer = Bank. Unpaid is tracked until they pay.' },
+      { name: 'amount', label: 'Amount', type: 'number', value: e.amount },
       { name: 'waiver', label: 'Waiver / rules signed', type: 'checkbox', value: d0?.waiver },
       { name: 'note', label: 'Note', value: e.note, placeholder: 'Optional' },
     ],
@@ -380,7 +455,25 @@ function entryForm(sessionId, e, presetDriver) {
       toast(isNew ? `${d.name} added` : 'Saved');
     },
     onDelete: isNew ? null : () => { S.entries = S.entries.filter(x => x.id !== e.id); },
+    again: isNew ? () => entryForm(sessionId) : null,
   });
+}
+// One tap: book a regular in with the same entry type and payment as last time
+function quickEntry(sessionId, d) {
+  const types = S.settings.entryTypes;
+  const last = [...S.entries].reverse().find(e => e.driverId === d.id);
+  const type = last && types.some(t => t.name === last.type) ? last.type : (d.member && types.some(t => t.name === 'Member') ? 'Member' : types[0].name);
+  const fee = types.find(t => t.name === type)?.fee ?? 0;
+  const method = last && last.method !== 'owed' && byId(S.accounts, last.method) ? last.method : 'cash';
+  const e = { id: uid(), sessionId, driverId: d.id, type, amount: fee, method, note: '' };
+  S.entries.push(e); save(); render();
+  toastUndo(`${d.name} in · ${money(fee)} ${accName(method)}`, () => { S.entries = S.entries.filter(x => x.id !== e.id); });
+}
+function quickSell(sessionId, it) {
+  const s = byId(S.sessions, sessionId);
+  const m = { id: uid(), type: 'sell', itemId: it.id, qty: 1, unit: num(it.price), cost: num(it.cost), method: 'cash', date: s ? s.date : today(), sessionId: sessionId || '', driverId: '' };
+  S.moves.push(m); save(); render();
+  toastUndo(`Sold 1 × ${it.name} · ${money(it.price)} cash`, () => { S.moves = S.moves.filter(x => x.id !== m.id); });
 }
 
 function itemForm(it) {
@@ -393,10 +486,21 @@ function itemForm(it) {
       { type: 'row', fields: [{ name: 'cat', label: 'Category', type: 'select', options: S.settings.stockCats, value: it.cat }, { name: 'sku', label: 'Code / size', value: it.sku, placeholder: 'e.g. 22T 48dp' }] },
       { type: 'row', fields: [{ name: 'cost', label: 'Cost price (each)', type: 'number', value: it.cost }, { name: 'price', label: 'Sell price (each)', type: 'number', value: it.price }] },
       { type: 'row', fields: [{ name: 'startQty', label: isNew ? 'Qty in stock now' : 'Opening qty', type: 'number', step: '1', value: it.startQty, hint: isNew ? 'Not logged as a purchase' : 'Use Restock / Stocktake instead of editing this' }, { name: 'reorder', label: 'Warn when at or below', type: 'number', step: '1', value: it.reorder }] },
+      ...(isNew ? [{ name: 'paidBy', label: 'Did you just buy these?', type: 'seg', options: [['had', 'Already had them'], ...payerOptions()], value: 'both', hint: 'If you bought them, the cost (qty × cost price) is logged as a stock purchase. ' + PAYER_HINT() }] : []),
       { name: 'supplier', label: 'Usual supplier', value: it.supplier },
       { name: 'archived', label: 'No longer sold (hide from lists)', type: 'checkbox', value: it.archived },
     ],
-    onSave: v => { Object.assign(it, v); if (isNew) S.items.push(it); },
+    onSave: v => {
+      const paidBy = v.paidBy; delete v.paidBy;
+      Object.assign(it, v);
+      if (isNew) {
+        S.items.push(it);
+        if (paidBy && paidBy !== 'had' && num(it.startQty) > 0) {
+          S.moves.push({ id: uid(), type: 'buy', itemId: it.id, qty: num(it.startQty), unit: num(it.cost), method: paidBy, date: today(), supplier: it.supplier || '' });
+          it.startQty = 0;
+        }
+      }
+    },
     onDelete: isNew ? null : async () => {
       if (S.moves.some(m => m.itemId === it.id) && !(await ask('This item has buy/sell history. Deleting it also removes that money from your accounts. Tip: tick "No longer sold" instead. Delete anyway?', { ok: 'Delete anyway', danger: true }))) return false;
       S.moves = S.moves.filter(m => m.itemId !== it.id); S.items = S.items.filter(x => x.id !== it.id); go('#stock');
@@ -418,7 +522,8 @@ function sellForm(sessionId, itemId, m) {
       { name: 'itemId', label: 'Item', type: 'select', options: itemOptions(), value: m.itemId },
       { type: 'row', fields: [{ name: 'qty', label: 'Quantity', type: 'number', step: '1', value: m.qty }, { name: 'unit', label: 'Price each', type: 'number', value: m.unit }] },
       { type: 'html', html: '<div class="field"><div class="hint" id="sellTotal"></div></div>' },
-      { type: 'row', fields: [{ name: 'method', label: 'Paid by', type: 'select', options: accOptions(false), value: m.method }, { name: 'date', label: 'Date', type: 'date', value: m.date }] },
+      { name: 'method', label: 'Paid by', type: 'seg', options: accOptions(false), value: m.method },
+      { name: 'date', label: 'Date', type: 'date', value: m.date },
       { name: 'driver', label: 'Sold to (optional)', value: m.driverId ? driverName(m.driverId) : '', list: S.drivers.map(d => d.name) },
       { name: 'sessionId', label: 'Track day', type: 'select', options: [['', '— none —'], ...sess.map(s => [s.id, sessionLabel(s)])], value: m.sessionId },
     ],
@@ -443,14 +548,15 @@ function buyForm(itemId, m) {
   const isNew = !m;
   if (!S.items.length) { toast('Add a stock item first'); return itemForm(); }
   const it0 = byId(S.items, itemId) || S.items.find(i => !i.archived) || S.items[0];
-  m = m || { id: uid(), type: 'buy', itemId: it0.id, qty: 1, unit: it0.cost, method: 'bank', date: today(), supplier: it0.supplier || '' };
+  m = m || { id: uid(), type: 'buy', itemId: it0.id, qty: 1, unit: it0.cost, method: 'both', date: today(), supplier: it0.supplier || '' };
   openForm({
     title: isNew ? 'Restock (buy stock)' : 'Edit purchase',
     fields: [
       { name: 'itemId', label: 'Item', type: 'select', options: S.items.map(i => [i.id, `${i.name} (${itemQty(i)} in stock)`]), value: m.itemId },
       { type: 'row', fields: [{ name: 'qty', label: 'Quantity bought', type: 'number', step: '1', value: m.qty }, { name: 'unit', label: 'Cost each', type: 'number', value: m.unit }] },
       { type: 'html', html: '<div class="field"><div class="hint" id="buyTotal"></div></div>' },
-      { type: 'row', fields: [{ name: 'method', label: 'Paid from', type: 'select', options: [...accOptions(false), ['none', 'Not from track money']], value: m.method }, { name: 'date', label: 'Date', type: 'date', value: m.date }] },
+      { name: 'method', label: 'Who paid', type: 'seg', options: [...payerOptions(), ...(m.method === 'none' ? [['none', 'Not track money']] : [])], value: m.method, hint: PAYER_HINT() },
+      { name: 'date', label: 'Date', type: 'date', value: m.date },
       { name: 'supplier', label: 'Supplier', value: m.supplier, list: [...new Set(S.items.map(i => i.supplier).filter(Boolean))] },
       { name: 'updateCost', label: 'Update item cost price to this', type: 'checkbox', value: isNew },
     ],
@@ -496,24 +602,35 @@ function adjustForm(itemId, m) {
 }
 
 function txnForm(kind, t, preset = {}) {
-  const isNew = !t;
-  t = t || { id: uid(), kind, date: preset.date || today(), amount: '', account: kind === 'in' ? 'cash' : 'bank', toAccount: 'bank', category: kind === 'in' ? S.settings.incomeCats[0] : S.settings.expenseCats[0], note: '', sessionId: preset.sessionId || '', recurring: '' };
+  const isNew = !t; const P = partners();
+  t = t || { id: uid(), kind, date: preset.date || today(), amount: preset.amount ?? '', account: kind === 'out' ? 'both' : kind === 'in' ? 'cash' : kind === 'transfer' ? 'cash' : 'bank', toAccount: 'bank', category: kind === 'in' ? S.settings.incomeCats[0] : kind === 'out' ? S.settings.expenseCats[0] : kind === 'draw' ? 'Personal use' : '', note: '', sessionId: preset.sessionId || '', partner: preset.partner || P[0], toPartner: P.find(p => p !== (preset.partner || P[0])) || P[0] };
   kind = t.kind;
-  const titles = { in: 'Money in', out: 'Expense (money out)', transfer: 'Move money between accounts', adjust: 'Cash count adjustment' };
+  const titles = { in: 'Money in', out: 'Expense', transfer: 'Move money between accounts', adjust: 'Count adjustment', contrib: 'Partner puts money in', draw: 'Partner takes money out', settle: 'Even up between partners' };
   const sess = sessionsSorted().slice(0, 40);
-  const fields = [
-    { type: 'row', fields: [{ name: 'amount', label: 'Amount', type: 'number', value: t.amount, required: true }, { name: 'date', label: 'Date', type: 'date', value: t.date }] },
-  ];
-  if (kind === 'transfer') fields.push({ type: 'row', fields: [{ name: 'account', label: 'From', type: 'select', options: accOptions(), value: t.account }, { name: 'toAccount', label: 'To', type: 'select', options: accOptions(), value: t.toAccount }] });
-  else if (kind === 'adjust') fields.push({ name: 'account', label: 'Account', type: 'select', options: accOptions(), value: t.account });
-  else fields.push({ type: 'row', fields: [{ name: 'category', label: 'Category', type: 'select', options: kind === 'in' ? S.settings.incomeCats : S.settings.expenseCats, value: t.category }, { name: 'account', label: kind === 'in' ? 'Into' : 'Paid from', type: 'select', options: accOptions(), value: t.account }] });
-  fields.push({ name: 'note', label: kind === 'transfer' ? 'Note' : 'Description', value: t.note, placeholder: kind === 'out' ? 'e.g. November rent, 20m barrier foam' : kind === 'transfer' ? 'e.g. Banked cash takings' : '' });
+  const fields = [{ type: 'row', fields: [{ name: 'amount', label: 'Amount', type: 'number', value: t.amount, required: true }, { name: 'date', label: 'Date', type: 'date', value: t.date }] }];
+  if (kind === 'out') fields.push(
+    { name: 'category', label: 'What for', type: 'select', options: [...new Set([...S.settings.expenseCats, t.category].filter(Boolean))], value: t.category },
+    { name: 'account', label: 'Who paid', type: 'seg', options: payerOptions(), value: t.account, hint: `<b>Cash</b> / <b>Bank</b> = track money. ` + PAYER_HINT() });
+  if (kind === 'in') fields.push(
+    { name: 'category', label: 'What for', type: 'select', options: [...new Set([...S.settings.incomeCats, t.category].filter(Boolean))], value: t.category },
+    { name: 'account', label: 'Into', type: 'seg', options: accOptions(), value: t.account });
+  if (kind === 'transfer') fields.push({ name: 'account', label: 'From', type: 'seg', options: accOptions(), value: t.account }, { name: 'toAccount', label: 'To', type: 'seg', options: accOptions(), value: t.toAccount });
+  if (kind === 'adjust') fields.push({ name: 'account', label: 'Account', type: 'seg', options: accOptions(), value: t.account });
+  if (kind === 'contrib') fields.push({ name: 'partner', label: 'Who put it in', type: 'seg', options: P, value: t.partner }, { name: 'account', label: 'Into', type: 'seg', options: accOptions(), value: t.account });
+  if (kind === 'draw') fields.push(
+    { name: 'partner', label: 'Who took it', type: 'seg', options: P, value: t.partner },
+    { name: 'account', label: 'Taken from', type: 'seg', options: accOptions(), value: t.account },
+    { name: 'category', label: 'Why', type: 'seg', options: ['Personal use', 'Paying themselves back', 'Share of profit', 'Other'], value: t.category });
+  if (kind === 'settle') fields.push({ name: 'partner', label: 'Who paid', type: 'seg', options: P, value: t.partner }, { name: 'toPartner', label: 'Paid to', type: 'seg', options: P, value: t.toPartner });
+  fields.push({ name: 'note', label: 'Description', value: t.note, placeholder: { out: 'e.g. Hall for the 5th, pizza for the track', in: 'e.g. Birthday party hire', transfer: 'e.g. Banked cash takings', contrib: 'e.g. Float for the cash tin', draw: 'e.g. Fuel money', settle: 'e.g. Evening up November' }[kind] || '' });
   if (kind === 'in' || kind === 'out') fields.push({ name: 'sessionId', label: 'Link to track day (optional)', type: 'select', options: [['', '— none —'], ...sess.map(s => [s.id, sessionLabel(s)])], value: t.sessionId });
-  if (kind === 'out') fields.push({ name: 'supplier', label: 'Paid to / supplier', value: t.supplier, placeholder: 'Optional' });
+  if (kind === 'out') fields.push({ name: 'supplier', label: 'Paid to (optional)', value: t.supplier, placeholder: 'e.g. Crispin' });
+  if (kind === 'draw') fields.push({ type: 'html', html: '<p class="small muted">Money taken for stock is not a drawing: log it with Restock and choose Cash or Bank.</p>' });
   openForm({
     title: (isNew ? '' : 'Edit — ') + titles[kind], fields,
     onSave: v => {
       if (kind === 'transfer' && v.account === v.toAccount) { toast('Pick two different accounts'); return false; }
+      if (kind === 'settle' && v.partner === v.toPartner) { toast('Pick two different people'); return false; }
       Object.assign(t, v); if (isNew) S.txns.push(t); toast('Saved');
     },
     onDelete: isNew ? null : () => { S.txns = S.txns.filter(x => x.id !== t.id); },
@@ -606,6 +723,11 @@ function quickAdd() {
     { icon: '💸', label: 'Expense', sub: 'Rent, bills, equipment…', run: () => txnForm('out', null, { sessionId: todays?.id }) },
     { icon: '💷', label: 'Other money in', sub: 'Hire, sponsorship, memberships', run: () => txnForm('in', null, { sessionId: todays?.id }) },
     { icon: '🏦', label: 'Bank the cash', sub: 'Move money between accounts', run: () => txnForm('transfer', null) },
+    { icon: '🤝', label: 'Partner money in / out', sub: `${partners().join(' & ')} — put in, take out, even up`, run: () => openMenu('Partner money', [
+      { icon: '⬆️', label: 'Put money into the track', sub: 'Into the cash tin or bank', run: () => txnForm('contrib') },
+      { icon: '⬇️', label: 'Take money out', sub: 'For personal use or paying yourself back', run: () => txnForm('draw') },
+      { icon: '⚖️', label: 'Even up between you', sub: 'One partner pays the other', run: () => txnForm('settle') },
+    ]) },
     { icon: '🔧', label: 'Job / maintenance', sub: 'Add to the to-do list', run: () => taskForm() },
   ]);
 }
@@ -642,7 +764,8 @@ views.home = () => {
     <div class="stat hero"><div class="label">Total money</div><div class="value">${money(total)}</div><div class="sub">across all accounts</div></div>
     ${S.accounts.slice(0, 2).map(a => `<div class="stat" data-go="#money?acc=${a.id}"><div class="label">${esc(a.name)}</div><div class="value">${money(b[a.id])}</div></div>`).join('')}
   </div>
-  ${todays ? `<div class="card" style="margin-top:12px;border-color:#5a2419" data-go="#day/${todays.id}"><div style="display:flex;align-items:center;gap:12px">${dateBox(todays.date)}<div class="grow"><b>Today — ${esc(todays.type)}</b><div class="small muted">${sessionStats(todays).drivers} drivers · ${money(sessionStats(todays).takings)} taken</div></div><button class="btn primary sm" data-act="addEntry" data-id="${todays.id}">＋ Driver</button></div></div>`
+  ${todays ? `<div class="card" style="margin-top:12px;border-color:#5a2419" data-go="#day/${todays.id}"><div style="display:flex;align-items:center;gap:12px">${dateBox(todays.date)}<div class="grow"><b>Today — ${esc(todays.type)}</b><div class="small muted">${sessionStats(todays).drivers} drivers · ${money(sessionStats(todays).takings)} taken</div></div><span class="muted">›</span></div>
+      <div class="btns fill" style="margin-top:12px"><button class="btn primary sm" data-act="addEntry" data-id="${todays.id}">＋ Driver</button><button class="btn sm" data-act="sell" data-id="${todays.id}">Sell</button><button class="btn sm" data-act="dayExpense" data-id="${todays.id}">Expense</button></div></div>`
       : `<div class="btns fill" style="margin-top:12px"><button class="btn primary" data-act="newSession">🏁 Open the track today</button></div>`}
   ${alerts.length ? `<h2>Needs attention</h2>${alerts.join('')}` : ''}
   <h2>${fmtMonth(m)}</h2>
@@ -687,6 +810,12 @@ views.days = (q) => {
     : '<div class="card empty" style="margin-top:14px">No track days yet. Tap “New track day” each time you open.</div>'}`;
 };
 
+// Best-selling items that are in stock, for one-tap sales (1 item, cash)
+function quickItems() {
+  const sold = {}; for (const m of S.moves) if (m.type === 'sell') sold[m.itemId] = (sold[m.itemId] || 0) + num(m.qty);
+  return S.items.filter(i => !i.archived && itemQty(i) > 0 && num(i.price) > 0).sort((a, b) => (sold[b.id] || 0) - (sold[a.id] || 0) || a.name.localeCompare(b.name)).slice(0, 8);
+}
+
 views.day = (q, id) => {
   const s = byId(S.sessions, id); if (!s) return '<div class="empty">Track day not found.</div>';
   setTitle(fmtDate(s.date, { weekday: 'short', day: 'numeric', month: 'short' }));
@@ -712,11 +841,12 @@ views.day = (q, id) => {
     <div class="stat"><div class="label">Day profit</div><div class="value ${st.net < 0 ? 'bad' : 'good'}">${money(st.net)}</div><div class="sub">after ${money(st.expTotal)} costs</div></div>
   </div>
   <h2>Drivers in (${st.drivers})<span class="grow"></span><button class="btn primary sm" data-act="addEntry" data-id="${s.id}">＋ Add driver</button></h2>
-  ${regulars.length ? `<div class="chips" style="margin-bottom:10px">${regulars.map(d => `<button class="pick" data-act="addRegular" data-id="${s.id}" data-driver="${d.id}">＋ ${esc(d.name)}</button>`).join('')}</div>` : ''}
+  ${regulars.length ? `<p class="small muted" style="margin:-4px 0 8px">Tap a regular to book them in straight away, at the same price and payment as last time.</p><div class="chips" style="margin-bottom:10px">${regulars.map(d => `<button class="pick" data-act="addRegular" data-id="${s.id}" data-driver="${d.id}">＋ ${esc(d.name)}</button>`).join('')}</div>` : ''}
   <div class="list">${st.ents.map(e => { const d = byId(S.drivers, e.driverId); return `<div class="row" data-act="editEntry" data-id="${e.id}">
     <div class="main"><div class="title">${esc(d?.name || '?')} ${d && !d.waiver ? '<span class="chip bad">No waiver</span>' : ''} ${d?.banned ? '<span class="chip bad">Banned</span>' : ''}</div><div class="meta">${esc(e.type)}${d?.car ? ' · ' + esc(d.car) : ''}${e.note ? ' · ' + esc(e.note) : ''}</div></div>
     <div class="amt">${money(e.amount)}<div>${accChip(e.method)}</div></div></div>`; }).join('') || '<div class="empty">No drivers booked in yet.</div>'}</div>
   <h2>Shop sales<span class="grow"></span><button class="btn sm" data-act="sell" data-id="${s.id}">＋ Sell</button></h2>
+  ${quickItems().length ? `<div class="chips" style="margin-bottom:10px">${quickItems().map(i => `<button class="pick" data-act="quickSell" data-id="${s.id}" data-item="${i.id}">＋1 ${esc(i.name)} · ${money(i.price)}</button>`).join('')}</div>` : ''}
   <div class="list">${st.sales.map(m => `<div class="row" data-act="editMove" data-id="${m.id}"><div class="main"><div class="title">${m.qty} × ${esc(byId(S.items, m.itemId)?.name || '?')}</div><div class="meta">${m.driverId ? esc(driverName(m.driverId)) + ' · ' : ''}${money(m.unit)} each</div></div><div class="amt">${money(m.qty * m.unit)}<div>${accChip(m.method)}</div></div></div>`).join('') || '<div class="empty">No sales.</div>'}</div>
   <h2>Costs & other money<span class="grow"></span><button class="btn sm" data-act="dayExpense" data-id="${s.id}">＋ Expense</button><button class="btn sm" data-act="dayIncome" data-id="${s.id}">＋ In</button></h2>
   <div class="list">${[...st.exps, ...st.otherIn].map(t => `<div class="row" data-act="editTxn" data-id="${t.id}"><div class="main"><div class="title">${esc(t.note || t.category)}</div><div class="meta">${esc(t.category)}</div></div><div class="amt ${t.kind === 'in' ? 'good' : ''}">${money(t.kind === 'in' ? t.amount : -t.amount, true)}<div>${accChip(t.account)}</div></div></div>`).join('') || '<div class="empty">No costs logged for this day (e.g. prizes, electricity top-up).</div>'}</div>
@@ -751,6 +881,7 @@ views.money = (q) => {
     <button class="btn" data-act="txn" data-kind="transfer">⇄ Transfer</button>
     <button class="btn" data-act="cashCount">Count money</button>
   </div>
+  ${partnerCard()}
   <div class="toolbar">
     <select data-nav="#money?acc=${acc}&p=">${[...months, 'all'].map(m => `<option value="${m}" ${m === period ? 'selected' : ''}>${m === 'all' ? 'All time' : fmtMonth(m)}</option>`).join('')}</select>
     <select data-nav="#money?p=${period}&acc="><option value="">All accounts</option>${S.accounts.map(a => `<option value="${a.id}" ${a.id === acc ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>
@@ -762,6 +893,31 @@ views.money = (q) => {
   </div>
   <h2>Transactions (${rows.length})</h2>
   <div class="list">${rows.map(rowLedger).join('') || '<div class="empty">Nothing in this period.</div>'}</div>`;
+};
+
+function partnerCard() {
+  const st = partnerStats('all'); const P = partners();
+  return `<div class="card" style="margin-top:12px" data-go="#partners"><div style="display:flex;align-items:center;gap:8px"><b class="grow">Who's put in what</b><span class="muted">›</span></div>
+    <div class="grid ${P.length === 2 ? 'g2' : 'g3'}" style="margin-top:10px">${P.map(p => `<div><div class="small muted">${esc(p)}</div><div style="font-size:20px;font-weight:700">${money(st[p].net)}</div></div>`).join('')}</div>
+    <div class="small" style="margin-top:8px">${evenUp(st)}</div></div>`;
+}
+
+views.partners = (q) => {
+  const P = partners(); const period = q.get('p') || 'all'; const who = q.get('who') || '';
+  const st = partnerStats(period); const all = partnerStats('all');
+  const months = [...new Set([thisMonth(), ...S.txns.map(t => t.date.slice(0, 7)), ...S.moves.map(m => m.date.slice(0, 7))])].sort().reverse();
+  const rows = P.filter(p => !who || p === who).flatMap(p => st[p].rows).sort((a, b) => b.date.localeCompare(a.date));
+  return `
+  <div class="card" style="margin-top:8px"><div class="small muted">All time</div><div style="font-size:16px;margin-top:4px">${evenUp(all)}</div>
+    ${P.length === 2 && Math.abs(all[P[0]].net - all[P[1]].net) >= 0.01 ? `<div class="btns" style="margin-top:10px"><button class="btn sm" data-act="evenUp">Record the even-up payment</button></div>` : ''}</div>
+  <div class="btns fill" style="margin-top:12px"><button class="btn" data-act="txn" data-kind="contrib">⬆ Put money in</button><button class="btn" data-act="txn" data-kind="draw">⬇ Take money out</button></div>
+  <div class="toolbar"><select data-nav="#partners?who=${encodeURIComponent(who)}&p="><option value="all" ${period === 'all' ? 'selected' : ''}>All time</option>${months.map(m => `<option value="${m}" ${m === period ? 'selected' : ''}>${fmtMonth(m)}</option>`).join('')}</select>
+    <select data-nav="#partners?p=${period}&who="><option value="">Both of you</option>${P.map(p => `<option ${p === who ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select></div>
+  <div class="grid ${P.length === 2 ? 'g2' : 'g3'}">${P.map(p => `<div class="stat" style="${who === p ? 'border-color:var(--accent)' : ''}" data-nav-to="#partners?p=${period}&who=${who === p ? '' : encodeURIComponent(p)}"><div class="label">${esc(p)} — put in overall</div><div class="value">${money(st[p].net)}</div>
+    <dl class="kv small" style="margin-top:8px"><dt>Paid for things</dt><dd>${money(st[p].paid)}</dd><dt>Money put in</dt><dd>${money(st[p].deposited)}</dd><dt>Taken out</dt><dd>${st[p].drawn ? '−' + money(st[p].drawn) : money(0)}</dd>${st[p].settled ? `<dt>Even-ups</dt><dd>${money(st[p].settled, true)}</dd>` : ''}</dl></div>`).join('')}</div>
+  <h2>${who ? esc(who) + "'s" : 'Everything'} (${rows.length})<span class="grow"></span><button class="btn sm" data-act="csv" data-what="partners" data-p="${period}">CSV</button></h2>
+  <div class="list">${rows.map(r => `<div class="row" data-act="${r.act}" data-id="${r.id}"><div class="main"><div class="title">${esc(r.title)}</div><div class="meta">${fmtDate(r.date, { day: 'numeric', month: 'short', year: '2-digit' })} · ${esc(r.p)} · ${esc(r.meta)}</div></div><div class="amt ${r.amt >= 0 ? 'good' : 'bad'}">${money(r.amt, true)}</div></div>`).join('') || '<div class="empty">Nothing yet. When you log an expense or restock, choose who paid. Use “Put money in” and “Take money out” for money going in or out of the track accounts.</div>'}</div>
+  <p class="small muted">Put in overall = paid for things + money put in − money taken out. Track takings are not counted here — they stay in the track's Cash and Bank.</p>`;
 };
 
 views.stock = (q) => {
@@ -918,6 +1074,7 @@ views.reports = (q) => {
 views.more = () => {
   const link = (href, icon, label, sub) => `<a class="row" href="${href}"><span style="font-size:20px;width:26px;text-align:center">${icon}</span><div class="main"><div class="title">${label}</div><div class="meta">${sub}</div></div><span class="muted">›</span></a>`;
   return `<div class="list" style="margin-top:8px">
+    ${link('#partners', '🤝', 'Partners', `What ${partners().join(' & ')} have put in and taken out`)}
     ${link('#drivers', '🧑‍🔧', 'Drivers', `${S.drivers.length} drivers · visits, waivers, money owed`)}
     ${link('#reports', '📊', 'Reports', 'Profit, attendance, best sellers, CSV export')}
     ${link('#tasks', '🔧', 'Jobs & maintenance', `${openTasks().length} open`)}
@@ -936,6 +1093,11 @@ views.settings = () => {
   <h2>Money accounts<span class="grow"></span><button class="btn sm" data-act="addAccount">＋ Add</button></h2>
   <div class="list">${S.accounts.map(a => `<div class="row" data-act="editAccount" data-id="${a.id}"><div class="main"><div class="title">${esc(a.name)}</div><div class="meta">Starting balance ${money(a.opening)}</div></div><div class="amt">${money(b[a.id])}</div></div>`).join('')}</div>
   <p class="small muted">Set the starting balance to what was in each account on the day you started using this app.</p>
+  <h2>Partners & day types</h2>
+  <div class="card">
+    <div class="field"><label>Partners (comma separated)</label><input data-setlist="partners" value="${esc(partners().join(', '))}"><div class="hint">Renaming someone updates their past records too.</div></div>
+    <div class="field"><label>Types of track day</label><textarea data-setlist="sessionTypes">${esc(st.sessionTypes.join(', '))}</textarea></div>
+  </div>
   <h2>Categories</h2>
   <div class="card">
     <div class="field"><label>Stock categories (comma separated)</label><textarea data-setlist="stockCats">${esc(st.stockCats.join(', '))}</textarea></div>
@@ -972,6 +1134,7 @@ function exportCsv(what, period) {
   if (what === 'ledger') download(`sector13-money${tag}.csv`, csv([['Date', 'Account', 'Category', 'Description', 'Amount'], ...ledger().filter(r => inPeriod(r.date, period)).reverse().map(r => [r.date, accName(r.acc), r.cat, r.desc, r.amt.toFixed(2)])]));
   if (what === 'entries') download(`sector13-entries${tag}.csv`, csv([['Date', 'Session', 'Driver', 'Entry type', 'Amount', 'Paid by'], ...S.entries.map(e => ({ e, s: byId(S.sessions, e.sessionId) })).filter(x => x.s && inPeriod(x.s.date, period)).sort((a, b) => a.s.date.localeCompare(b.s.date)).map(({ e, s }) => [s.date, s.type, driverName(e.driverId), e.type, num(e.amount).toFixed(2), accName(e.method)])]));
   if (what === 'days') download(`sector13-days${tag}.csv`, csv([['Date', 'Type', 'Status', 'Drivers', 'Entry fees', 'Shop sales', 'Shop profit', 'Costs', 'Profit', 'Notes'], ...S.sessions.filter(s => inPeriod(s.date, period)).sort((a, b) => a.date.localeCompare(b.date)).map(s => { const st = sessionStats(s); return [s.date, s.type, s.status, st.drivers, st.entryTotal.toFixed(2), st.shop.toFixed(2), (st.shop - st.shopCost).toFixed(2), st.expTotal.toFixed(2), st.net.toFixed(2), s.notes]; })]));
+  if (what === 'partners') { const st = partnerStats(period); download(`sector13-partners${tag}.csv`, csv([['Date', 'Partner', 'What', 'Detail', 'Amount (+ put in / − taken out)'], ...partners().flatMap(p => st[p].rows).sort((a, b) => a.date.localeCompare(b.date)).map(r => [r.date, r.p, r.title, r.meta, r.amt.toFixed(2)])])); }
   if (what === 'stock') download('sector13-stock.csv', csv([['Item', 'Category', 'Code', 'Qty', 'Cost', 'Price', 'Stock value', 'Supplier'], ...S.items.map(i => [i.name, i.cat, i.sku, itemQty(i), num(i.cost).toFixed(2), num(i.price).toFixed(2), (itemQty(i) * num(i.cost)).toFixed(2), i.supplier])]));
 }
 
@@ -1006,8 +1169,8 @@ function loadDemo() {
 }
 
 /* ---------- routing & events ---------- */
-const TITLES = { home: '', days: 'Track days', money: 'Money', stock: 'Stock', more: 'More', drivers: 'Drivers', reports: 'Reports', tasks: 'Jobs & maintenance', settings: 'Settings' };
-const TAB_OF = { day: 'days', item: 'stock', driver: 'more', drivers: 'more', reports: 'more', tasks: 'more', settings: 'more' };
+const TITLES = { home: '', partners: 'Partners', days: 'Track days', money: 'Money', stock: 'Stock', more: 'More', drivers: 'Drivers', reports: 'Reports', tasks: 'Jobs & maintenance', settings: 'Settings' };
+const TAB_OF = { partners: 'money', day: 'days', item: 'stock', driver: 'more', drivers: 'more', reports: 'more', tasks: 'more', settings: 'more' };
 function setTitle(t) { $('#pageTitle').textContent = t; }
 // In-app router (no URL hash, so it works inside Claude's page viewer too)
 let route = 'home'; const backStack = [];
@@ -1030,21 +1193,30 @@ function render() {
   document.body.dataset.view = view;
   window.scrollTo(0, scroll);
   document.querySelectorAll('.tabbar a').forEach(a => a.classList.toggle('active', a.dataset.tab === (TAB_OF[view] || view)));
-  $('#backBtn').hidden = !['day', 'item', 'driver', 'drivers', 'reports', 'tasks', 'settings'].includes(view);
+  $('#backBtn').hidden = !['day', 'item', 'driver', 'drivers', 'reports', 'tasks', 'settings', 'partners'].includes(view);
   bindViewInputs();
 }
 function bindViewInputs() {
   const ss = $('#stockSearch'); if (ss) ss.oninput = debounce(() => { const q = parseHash().q; q.set('q', ss.value); go('stock?' + q, { replace: true }); const n = $('#stockSearch'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250);
   const ds = $('#driverSearch'); if (ds) ds.oninput = debounce(() => { const q = parseHash().q; q.set('q', ds.value); go('drivers?' + q, { replace: true }); const n = $('#driverSearch'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250);
   document.querySelectorAll('[data-set]').forEach(el => el.onchange = () => { S.settings[el.dataset.set] = el.value.trim() || (el.dataset.set === 'currency' ? '£' : 'Sector13'); save(); toast('Saved'); render(); });
-  document.querySelectorAll('[data-setlist]').forEach(el => el.onchange = () => { const list = el.value.split(',').map(x => x.trim()).filter(Boolean); if (list.length) { S.settings[el.dataset.setlist] = list; save(); toast('Saved'); } });
+  document.querySelectorAll('[data-setlist]').forEach(el => el.onchange = () => {
+    const key = el.dataset.setlist; const list = [...new Set(el.value.split(',').map(x => x.trim()).filter(Boolean))]; if (!list.length) return;
+    if (key === 'partners') {
+      const old = partners();
+      if (old.length === list.length) old.forEach((o, i) => { const n = list[i]; if (o === n) return;
+        for (const t of S.txns) { if (t.account === 'p:' + o) t.account = 'p:' + n; if (t.partner === o) t.partner = n; if (t.toPartner === o) t.toPartner = n; }
+        for (const m of S.moves) if (m.method === 'p:' + o) m.method = 'p:' + n; });
+    }
+    S.settings[key] = list; save(); toast('Saved'); render();
+  });
   const rf = $('#restoreFile'); if (rf) rf.onchange = () => {
     const f = rf.files[0]; if (!f) return;
     f.text().then(async t => {
       const d = JSON.parse(t);
       if (!d.sessions || !d.accounts) throw new Error('that file is not a Sector13 backup');
       if (!(await ask(`Restore backup with ${d.sessions.length} track days, ${(d.drivers || []).length} drivers and ${(d.items || []).length} stock items? This replaces your current data.`, { ok: 'Restore', danger: true }))) return;
-      const base = defaultState(); S = { ...base, ...d, settings: { ...base.settings, ...d.settings } }; save(); toast('Backup restored'); go('#home');
+      S = mergeState(d); migrate(S); save(); toast('Backup restored'); go('#home');
     }).catch(err => toast('Could not restore: ' + err.message)).finally(() => { rf.value = ''; });
   };
 }
@@ -1063,7 +1235,9 @@ document.addEventListener('click', e => {
       newSession: () => sessionForm(),
       editSession: () => sessionForm(byId(S.sessions, id)),
       addEntry: () => entryForm(id),
-      addRegular: () => entryForm(id, null, byId(S.drivers, act.dataset.driver)),
+      addRegular: () => quickEntry(id, byId(S.drivers, act.dataset.driver)),
+      quickSell: () => quickSell(id, byId(S.items, act.dataset.item)),
+      evenUp: () => { const P = partners(); const st = partnerStats('all'); const diff = round2((st[P[0]].net - st[P[1]].net) / 2); const [from, to] = diff > 0 ? [P[1], P[0]] : [P[0], P[1]]; txnForm('settle', null, { partner: from, amount: Math.abs(diff).toFixed(2) }); setTimeout(() => { const f = $('#mf'); if (f) { f.elements.toPartner.value = to; f.querySelectorAll('[data-seg=toPartner] button').forEach(b => b.classList.toggle('on', b.dataset.v === to)); } }, 0); },
       editEntry: () => { const en = byId(S.entries, id); entryForm(en.sessionId, en); },
       sell: () => sellForm(id),
       sellItem: () => sellForm(null, id),
