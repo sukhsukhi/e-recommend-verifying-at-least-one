@@ -21,13 +21,14 @@ function defaultState() {
       expenseCats: ['Rent', 'Electricity', 'Food & drink for the track', 'Track surface / carpet', 'Barriers & layout', 'Equipment', 'Insurance', 'Repairs', 'Marketing', 'Prizes & trophies', 'Cleaning', 'Software & subscriptions', 'Fuel / travel', 'Other expense'],
       sessionTypes: ['Open day', 'Open practice', 'Club night', 'Competition', 'Layout day', 'Private hire', 'Beginners / taster', 'Other'],
       partners: ['Sukh', 'Dylan'],
-      dataVersion: 2,
+      dataVersion: 3,
       stockCats: ['Tyres', 'Pinions', 'Spur gears', 'Bodies', 'Bearings', 'Electronics', 'Batteries', 'Spares', 'Tools', 'Drinks & snacks', 'Merch', 'Other'],
       lastBackup: null,
     },
     accounts: [
-      { id: 'cash', name: 'Cash', opening: 0 },
-      { id: 'bank', name: 'Bank', opening: 0 },
+      { id: 'cash', name: 'Cash', opening: 0, takesPayments: true },
+      { id: 'paypal', name: 'PayPal', opening: 0, takesPayments: true },
+      { id: 'bank', name: 'Bank', opening: 0, takesPayments: false },
     ],
     sessions: [], entries: [], drivers: [], txns: [], items: [], moves: [], tasks: [],
   };
@@ -46,14 +47,20 @@ function load() {
 // Older saved data has no dataVersion, so it is treated as version 1 and migrated.
 function mergeState(d) { const base = defaultState(); return { ...base, ...d, settings: { ...base.settings, dataVersion: 1, ...(d.settings || {}) } }; }
 function migrate(st) {
-  const s = st.settings; if ((s.dataVersion || 1) >= 2) return false;
+  const s = st.settings; const v = s.dataVersion || 1; if (v >= 3) return false;
+  if (v < 3) {
+    // v3: drivers pay by Cash or PayPal. Add a PayPal account and mark which accounts take customer payments.
+    if (!st.accounts.some(a => a.id === 'paypal' || /paypal/i.test(a.name))) st.accounts.splice(1, 0, { id: 'paypal', name: 'PayPal', opening: 0, takesPayments: true });
+    st.accounts.forEach(a => { if (a.takesPayments === undefined) a.takesPayments = a.id !== 'bank'; });
+  }
+  if (v >= 2) { s.dataVersion = 3; return true; }
   // v2: day types became editable. Days where the type was typed into the layout box get it moved across.
   for (const x of st.sessions || []) {
     const m = s.sessionTypes.find(n => n.toLowerCase() === String(x.layout || '').trim().toLowerCase());
     if (m) { x.type = m; x.layout = ''; }
   }
   if (!s.expenseCats.includes('Food & drink for the track')) s.expenseCats.splice(Math.min(2, s.expenseCats.length), 0, 'Food & drink for the track');
-  s.dataVersion = 2; return true;
+  s.dataVersion = 3; return true;
 }
 function saveLocal() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* storage blocked or full: cloud copy still saves */ } }
 function save() { saveLocal(); if (Sync.db) { Sync.dirty = true; scheduleFlush(); } }
@@ -192,7 +199,12 @@ const byId = (arr, id) => arr.find(x => x.id === id);
 const partners = () => (S.settings.partners && S.settings.partners.length ? S.settings.partners : ['Sukh', 'Dylan']);
 const isPersonal = id => id === 'both' || String(id || '').startsWith('p:');
 const accName = id => id === 'owed' ? 'Unpaid' : id === 'both' ? partners().join(' & ') : id === 'none' ? 'Not track money' : String(id || '').startsWith('p:') ? id.slice(2) : (byId(S.accounts, id)?.name || id);
-const accChip = id => `<span class="chip ${id === 'owed' ? 'owed' : isPersonal(id) ? 'partner' : id === 'cash' ? 'cash' : 'bank'}">${esc(accName(id))}</span>`;
+const accChip = id => `<span class="chip ${id === 'owed' ? 'owed' : isPersonal(id) ? 'partner' : id === 'cash' ? 'cash' : id === 'paypal' ? 'paypal' : 'bank'}">${esc(accName(id))}</span>`;
+// How drivers and shop customers can pay (accounts marked "takes payments"), plus Unpaid
+const payOptions = (withOwed, current) => {
+  const opts = S.accounts.filter(a => a.takesPayments || a.id === current).map(a => [a.id, a.name]);
+  return [...(opts.length ? opts : S.accounts.map(a => [a.id, a.name])), ...(withOwed ? [['owed', 'Unpaid']] : [])];
+};
 const accOptions = (withOwed) => [...S.accounts.map(a => [a.id, a.name]), ...(withOwed ? [['owed', 'Unpaid']] : [])];
 // Who paid for an expense or stock: a track account, one partner out of their own pocket, or all partners split equally
 const payerOptions = () => [...S.accounts.map(a => [a.id, a.name]), ...partners().map(p => ['p:' + p, p]), ['both', partners().length === 2 ? 'Both 50/50' : 'All equally']];
@@ -435,7 +447,7 @@ function entryForm(sessionId, e, presetDriver) {
     fields: [
       { name: 'driver', label: 'Driver name', value: d0?.name || '', list: names, required: true, placeholder: 'Start typing…' },
       { name: 'type', label: 'Entry', type: 'seg', options: types.map(t => [t.name, `${t.name} ${money(t.fee).replace('.00', '')}`]), value: e.type },
-      { name: 'method', label: 'Paid by', type: 'seg', options: accOptions(true), value: e.method, hint: 'Card or bank transfer = Bank. Unpaid is tracked until they pay.' },
+      { name: 'method', label: 'Paid by', type: 'seg', options: payOptions(true, e.method), value: e.method, hint: 'Unpaid is tracked until they pay.' },
       { name: 'amount', label: 'Amount', type: 'number', value: e.amount },
       { name: 'waiver', label: 'Waiver / rules signed', type: 'checkbox', value: d0?.waiver },
       { name: 'note', label: 'Note', value: e.note, placeholder: 'Optional' },
@@ -464,7 +476,7 @@ function quickEntry(sessionId, d) {
   const last = [...S.entries].reverse().find(e => e.driverId === d.id);
   const type = last && types.some(t => t.name === last.type) ? last.type : (d.member && types.some(t => t.name === 'Member') ? 'Member' : types[0].name);
   const fee = types.find(t => t.name === type)?.fee ?? 0;
-  const method = last && last.method !== 'owed' && byId(S.accounts, last.method) ? last.method : 'cash';
+  const method = last && last.method !== 'owed' && byId(S.accounts, last.method)?.takesPayments ? last.method : 'cash';
   const e = { id: uid(), sessionId, driverId: d.id, type, amount: fee, method, note: '' };
   S.entries.push(e); save(); render();
   toastUndo(`${d.name} in · ${money(fee)} ${accName(method)}`, () => { S.entries = S.entries.filter(x => x.id !== e.id); });
@@ -522,7 +534,7 @@ function sellForm(sessionId, itemId, m) {
       { name: 'itemId', label: 'Item', type: 'select', options: itemOptions(), value: m.itemId },
       { type: 'row', fields: [{ name: 'qty', label: 'Quantity', type: 'number', step: '1', value: m.qty }, { name: 'unit', label: 'Price each', type: 'number', value: m.unit }] },
       { type: 'html', html: '<div class="field"><div class="hint" id="sellTotal"></div></div>' },
-      { name: 'method', label: 'Paid by', type: 'seg', options: accOptions(false), value: m.method },
+      { name: 'method', label: 'Paid by', type: 'seg', options: payOptions(false, m.method), value: m.method },
       { name: 'date', label: 'Date', type: 'date', value: m.date },
       { name: 'driver', label: 'Sold to (optional)', value: m.driverId ? driverName(m.driverId) : '', list: S.drivers.map(d => d.name) },
       { name: 'sessionId', label: 'Track day', type: 'select', options: [['', '— none —'], ...sess.map(s => [s.id, sessionLabel(s)])], value: m.sessionId },
@@ -706,7 +718,7 @@ function settleOwedForm(e) {
     title: `Mark paid — ${driverName(e.driverId)}`,
     fields: [
       { type: 'html', html: `<p class="muted">Owed ${money(e.amount)} from ${esc(sessionLabel(byId(S.sessions, e.sessionId)))}</p>` },
-      { type: 'row', fields: [{ name: 'method', label: 'Paid by', type: 'select', options: accOptions(), value: 'cash' }, { name: 'paidDate', label: 'Date paid', type: 'date', value: today() }] },
+      { type: 'row', fields: [{ name: 'method', label: 'Paid by', type: 'select', options: payOptions(false), value: 'cash' }, { name: 'paidDate', label: 'Date paid', type: 'date', value: today() }] },
     ],
     saveLabel: 'Mark paid',
     onSave: v => { e.method = v.method; e.paidDate = v.paidDate; toast('Marked as paid'); },
@@ -760,9 +772,9 @@ views.home = () => {
 
   return `
   <img class="hero-logo" src="icons/logo.png" alt="Sector13 RC Drift">
-  <div class="grid g3 collapse" style="margin-top:8px">
-    <div class="stat hero"><div class="label">Total money</div><div class="value">${money(total)}</div><div class="sub">across all accounts</div></div>
-    ${S.accounts.slice(0, 2).map(a => `<div class="stat" data-go="#money?acc=${a.id}"><div class="label">${esc(a.name)}</div><div class="value">${money(b[a.id])}</div></div>`).join('')}
+  <div class="stat hero" style="margin-top:8px" data-go="#money"><div class="label">Total money</div><div class="value">${money(total)}</div><div class="sub">across all accounts</div></div>
+  <div class="grid ${S.accounts.length === 2 ? 'g2' : 'g3'}" style="margin-top:10px">
+    ${S.accounts.map(a => `<div class="stat" data-go="#money?acc=${a.id}"><div class="label">${esc(a.name)}</div><div class="value">${money(b[a.id])}</div></div>`).join('')}
   </div>
   ${todays ? `<div class="card" style="margin-top:12px;border-color:#5a2419" data-go="#day/${todays.id}"><div style="display:flex;align-items:center;gap:12px">${dateBox(todays.date)}<div class="grow"><b>Today — ${esc(todays.type)}</b><div class="small muted">${sessionStats(todays).drivers} drivers · ${money(sessionStats(todays).takings)} taken</div></div><span class="muted">›</span></div>
       <div class="btns fill" style="margin-top:12px"><button class="btn primary sm" data-act="addEntry" data-id="${todays.id}">＋ Driver</button><button class="btn sm" data-act="sell" data-id="${todays.id}">Sell</button><button class="btn sm" data-act="dayExpense" data-id="${todays.id}">Expense</button></div></div>`
@@ -1154,7 +1166,7 @@ function loadDemo() {
     const count = 5 + ((k * 7) % 6);
     for (let j = 0; j < count; j++) {
       const d = st.drivers[(j + k) % st.drivers.length];
-      st.entries.push({ id: uid() + k + j, sessionId: s.id, driverId: d.id, type: d.member ? 'Member' : 'Full day', amount: d.member ? 10 : 15, method: j === 2 && k === 12 ? 'owed' : j % 3 === 0 ? 'bank' : 'cash', note: '' });
+      st.entries.push({ id: uid() + k + j, sessionId: s.id, driverId: d.id, type: d.member ? 'Member' : 'Full day', amount: d.member ? 10 : 15, method: j === 2 && k === 12 ? 'owed' : j % 3 === 0 ? 'paypal' : 'cash', note: '' });
     }
     st.moves.push({ id: uid() + 'm' + k, type: 'sell', itemId: 'it' + (k % 5), qty: 1, unit: items[k % 5][3], cost: items[k % 5][2], method: 'cash', date: s.date, sessionId: s.id, driverId: '' });
     st.moves.push({ id: uid() + 'd' + k, type: 'sell', itemId: 'it7', qty: 3, unit: 1.2, cost: 0.45, method: 'cash', date: s.date, sessionId: s.id, driverId: '' });
@@ -1289,9 +1301,9 @@ function entryTypeForm(i) {
     onDelete: isNew || S.settings.entryTypes.length < 2 ? null : () => S.settings.entryTypes.splice(i, 1) });
 }
 function accountForm(a) {
-  const isNew = !a; a = a || { id: uid(), name: '', opening: 0 };
+  const isNew = !a; a = a || { id: uid(), name: '', opening: 0, takesPayments: true };
   const used = !isNew && ledger().some(r => r.acc === a.id);
-  openForm({ title: isNew ? 'New account' : 'Edit account', fields: [{ name: 'name', label: 'Name', value: a.name, required: true, placeholder: 'e.g. PayPal, SumUp, Savings' }, { name: 'opening', label: 'Starting balance', type: 'number', value: a.opening }],
+  openForm({ title: isNew ? 'New account' : 'Edit account', fields: [{ name: 'name', label: 'Name', value: a.name, required: true, placeholder: 'e.g. PayPal, SumUp, Savings' }, { name: 'opening', label: 'Starting balance', type: 'number', value: a.opening }, { name: 'takesPayments', label: 'Drivers and shop customers can pay into this', type: 'checkbox', value: a.takesPayments }],
     onSave: v => { Object.assign(a, v, { opening: num(v.opening) }); if (isNew) S.accounts.push(a); },
     onDelete: isNew || used || ['cash', 'bank'].includes(a.id) ? null : () => { S.accounts = S.accounts.filter(x => x.id !== a.id); } });
 }
