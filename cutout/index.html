@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Clean Cutout</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="cutout.css">
+</head>
+<body>
+<!--APP-->
+<div class="app">
+  <header class="top">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 3c3.5 0 6 2.6 6 6.2 0 2.4-1.2 3.9-2.6 5.2-1 .9-1.4 1.6-1.4 2.6V19h-4v-2c0-1-.4-1.7-1.4-2.6C7.2 13.1 6 11.6 6 9.2 6 5.6 8.5 3 12 3z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="2.4 2"/><path d="M10 21h4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      <span>Clean Cutout</span>
+    </div>
+    <span id="imgInfo" class="meta"></span>
+    <span class="grow"></span>
+    <div class="actions">
+      <button id="openBtn" class="btn">Open photo</button>
+      <button id="undoBtn" class="btn icon" title="Undo (Ctrl/⌘ Z)" aria-label="Undo"><svg viewBox="0 0 24 24" width="18" height="18"><path d="M9 7H4v-5M4 7c2-2.6 4.8-4 8-4a8 8 0 1 1-7.4 11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <button id="redoBtn" class="btn icon" title="Redo (Shift Ctrl/⌘ Z)" aria-label="Redo"><svg viewBox="0 0 24 24" width="18" height="18"><path d="M15 7h5v-5M20 7c-2-2.6-4.8-4-8-4a8 8 0 1 0 7.4 11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <button id="shareBtn" class="btn" hidden>Share</button>
+      <button id="saveBtn" class="btn primary">Save PNG</button>
+    </div>
+    <input id="fileIn" type="file" accept="image/*" hidden>
+  </header>
+
+  <div class="work">
+    <nav class="tools" aria-label="Tools">
+      <button data-tool="keep" title="Keep brush (B)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 8v8M8 12h8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Keep</span></button>
+      <button data-tool="remove" title="Remove brush (E)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 12h8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Remove</span></button>
+      <button data-tool="detail" title="Hair and fine detail brush (D)"><svg viewBox="0 0 24 24"><path d="M5 20c2-6 1-11 3-16M10 20c1-5 2-9 1-16M15 20c0-4 2-9 4-14M19 20c-1-3 0-6 1-8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span>Hair</span></button>
+      <button data-tool="pen" title="Pen: smooth curved shapes (P)"><svg viewBox="0 0 24 24"><path d="M4 18c4-9 9-12 16-12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><rect x="2.5" y="16.5" width="4" height="4" fill="currentColor"/><circle cx="20" cy="6" r="2.2" fill="currentColor"/></svg><span>Pen</span></button>
+      <button data-tool="hand" title="Move and zoom (H, or hold Space)"><svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Move</span></button>
+    </nav>
+
+    <div class="stage-wrap">
+      <canvas id="stage" aria-label="Photo canvas"></canvas>
+      <div class="hud hud-top">
+        <div class="seg" role="group" aria-label="View">
+          <button data-mode="result">Cutout</button>
+          <button data-mode="overlay">Mask</button>
+          <button data-mode="original">Photo</button>
+        </div>
+        <div class="seg" role="group" aria-label="Zoom">
+          <button id="zoomOut" aria-label="Zoom out">−</button>
+          <span id="zoomLabel" class="zoom">100%</span>
+          <button id="zoomIn" aria-label="Zoom in">+</button>
+          <button id="fitBtn">Fit</button>
+        </div>
+      </div>
+      <div id="sampleNote" class="sample-note" hidden>Sample photo</div>
+      <div id="progress" class="progress" hidden><i></i></div>
+      <p id="status" class="status" role="status" aria-live="polite"></p>
+      <div class="drop-hint">Drop the photo to open it</div>
+    </div>
+
+    <aside class="panel">
+      <section>
+        <h2>Subject</h2>
+        <button id="aiBtn" class="btn primary wide">Find subject</button>
+        <label class="row"><span>AI model</span>
+          <select id="modelSel">
+            <option value="best">Best quality (88 MB)</option>
+            <option value="fast">Fast (44 MB)</option>
+          </select>
+        </label>
+        <p class="note">Runs on this device. The model downloads once, then works offline.</p>
+      </section>
+
+      <section id="brushOpts">
+        <h2>Brush</h2>
+        <label class="slider"><span>Size</span><output id="sizeVal"></output><input id="size" type="range" min="2" max="300" step="1"></label>
+        <label class="slider"><span>Hardness</span><output id="hardnessVal"></output><input id="hardness" type="range" min="0" max="1" step="0.05"></label>
+        <label class="slider"><span>Steady hand</span><output id="steadyVal"></output><input id="steady" type="range" min="0" max="60" step="1"></label>
+        <label id="snapRow" class="toggle"><input id="snap" type="checkbox" checked><span>Snap to edges in the photo</span></label>
+        <p class="note">Steady hand trails the brush behind your finger, so strokes come out smooth instead of wobbly. Size is in screen pixels: zoom in for finer work.</p>
+      </section>
+
+      <section id="penOpts" hidden>
+        <h2>Pen</h2>
+        <p id="penHint" class="note"></p>
+        <div class="btn-row">
+          <button id="penAdd" class="btn">Add to cutout</button>
+          <button id="penCut" class="btn">Remove</button>
+          <button id="penClear" class="btn ghost">Clear</button>
+        </div>
+        <label class="toggle"><input id="penSnap" type="checkbox"><span>Snap shape to edges</span></label>
+        <p class="note">Best for products and hard-edged objects. Leave snapping off to keep the exact curve you drew.</p>
+      </section>
+
+      <section>
+        <div class="h-row"><h2>Edges</h2><button id="resetEdges" class="link">Reset</button></div>
+        <label class="slider"><span>Edge detail</span><output id="pDetailVal"></output><input id="pDetail" type="range" min="0.3" max="3" step="0.1"></label>
+        <label class="slider"><span>Smooth outline</span><output id="pSmoothVal"></output><input id="pSmooth" type="range" min="0" max="10" step="0.5"></label>
+        <label class="slider"><span>Edge sharpness</span><output id="pHardVal"></output><input id="pHard" type="range" min="0" max="1" step="0.05"></label>
+        <label class="slider"><span>Shift edge</span><output id="pShiftVal"></output><input id="pShift" type="range" min="-1" max="1" step="0.05"></label>
+        <label class="slider"><span>Remove colour fringe</span><output id="pDefringeVal"></output><input id="pDefringe" type="range" min="0" max="1" step="0.05"></label>
+        <p class="note">Smooth outline rounds off steps and wobbles. Shift edge pulls the edge inwards (−) to drop halos or outwards (+). Colour fringe removes background colour bleeding into the edge.</p>
+      </section>
+
+      <section>
+        <h2>Background</h2>
+        <div class="swatches" role="group" aria-label="Background">
+          <button data-bg="checker" class="sw sw-checker" title="Transparent" aria-label="Transparent"></button>
+          <button data-bg="#ffffff" class="sw" style="background:#ffffff" title="White" aria-label="White"></button>
+          <button data-bg="#000000" class="sw" style="background:#000000" title="Black" aria-label="Black"></button>
+          <button data-bg="#7f8792" class="sw" style="background:#7f8792" title="Grey" aria-label="Grey"></button>
+          <button data-bg="colour" class="sw sw-pick" id="bgSwatch" title="Pick a colour" aria-label="Pick a colour"><input id="bgPick" type="color" value="#ffffff" aria-label="Background colour"></button>
+        </div>
+        <label class="toggle"><input id="cropOpt" type="checkbox"><span>Crop to the subject when saving</span></label>
+        <p class="note">Saves a full-resolution PNG. Transparent unless you pick a background.</p>
+      </section>
+
+      <section>
+        <button id="clearEdits" class="btn ghost wide">Clear all brush and pen edits</button>
+        <details class="keys">
+          <summary>Shortcuts</summary>
+          <dl>
+            <dt>B / E / D / P / H</dt><dd>Keep, Remove, Hair, Pen, Move</dd>
+            <dt>[ and ]</dt><dd>Brush size</dd>
+            <dt>Space + drag</dt><dd>Move around</dd>
+            <dt>Scroll / pinch</dt><dd>Zoom</dd>
+            <dt>O</dt><dd>Toggle mask view</dd>
+            <dt>Enter / Esc</dt><dd>Pen: add shape / cancel</dd>
+            <dt>Ctrl/⌘ Z</dt><dd>Undo</dd>
+          </dl>
+        </details>
+      </section>
+    </aside>
+  </div>
+</div>
+<!--/APP-->
+<script src="cutout.js"></script>
+</body>
+</html>

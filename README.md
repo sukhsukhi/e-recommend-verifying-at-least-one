@@ -34,3 +34,14 @@ All data is stored **on the device you use** (in the browser's local storage). I
 ## Files
 
 Plain HTML, CSS and JavaScript, with no build step: `index.html`, `styles.css`, `app.js`, `sw.js` (offline support), `manifest.webmanifest` and `icons/`.
+
+## Clean Cutout (`cutout/`)
+
+A separate photo tool for cutting a subject out of its background with clean, smooth edges. Open `cutout/index.html` from the hosted site (for example `…/cutout/`).
+
+- **Find subject**: an AI model (ISNet) finds the subject on the device. The model downloads once (88 MB, or 44 MB for *Fast*) and is then cached.
+- **Edge refinement**: the rough AI mask is refined at full resolution with a colour guided filter, so the outline follows the real edges in the photo. Sliders for edge detail, smoothing, sharpness, shifting the edge in or out, and removing background colour fringes.
+- **Keep / Remove brushes** with a *steady hand* stabiliser and optional snapping to edges, a **Hair** brush for fine detail, and a **Pen** for exact smooth curves on hard-edged objects.
+- Saves a full-resolution PNG (transparent or on a colour), optionally cropped to the subject.
+
+The model files come from `@imgly/background-removal-data` (AGPL-3.0); the WebAssembly runtime from `onnxruntime-web`. `tools/build_cutout_artifact.py` builds the version published as a Claude page.
