@@ -36,11 +36,12 @@ let exactE = null;        // Int16Array -255..255, edits that keep their exact s
 let detail = null;        // Uint8Array, areas marked for fine detail (hair, fur)
 let alpha = null;         // Uint8Array, final alpha
 let hasDetail = false;
+let aiRaw = null;          // the model's raw 1024 x 1024 answer, kept so the confidence slider can re-use it
 let imgCanvas, outCanvas, ovCanvas;
 let fileName = 'cutout';
 let isSample = false;
 
-const P = { detail: 1, smooth: 0, hard: 0.35, shift: 0, defringe: 0.7 };
+const P = { detail: 1, smooth: 0, hard: 0.35, shift: 0, defringe: 0.7, conf: 0.5 };
 const brush = { size: 40, hardness: 0.6, steady: 12, snap: true };
 let tool = 'keep';
 let mode = 'result';
@@ -299,6 +300,7 @@ function setupImage(img, name) {
   snapE = new Int16Array(N); exactE = new Int16Array(N);
   detail = new Uint8Array(N); alpha = new Uint8Array(N);
   hasDetail = false;
+  aiRaw = null; $('#pConf').disabled = true;
   outCanvas = makeCanvas(w, h); ovCanvas = makeCanvas(w, h);
   undoStack.length = 0; redoStack.length = 0; updateUndo();
   pen.pts = []; pen.closed = false; updatePenUi();
@@ -414,6 +416,24 @@ async function getSession(key) {
 }
 
 let busy = false;
+const AI_S = 1024;
+// Turn the model's 1024 x 1024 answer into the full-size mask, using the confidence setting.
+function applyAi() {
+  if (!aiRaw) return;
+  const S = AI_S;
+  const y = cleanMask(aiRaw, S, 1 - P.conf);
+  for (let py = 0; py < H; py++) {
+    let fy = (py + 0.5) * S / H - 0.5; fy = clamp(fy, 0, S - 1);
+    const iy = Math.min(fy | 0, S - 2), ty = fy - iy;
+    for (let px = 0; px < W; px++) {
+      let fx = (px + 0.5) * S / W - 0.5; fx = clamp(fx, 0, S - 1);
+      const ix = Math.min(fx | 0, S - 2), tx = fx - ix;
+      const k = iy * S + ix;
+      const v = (y[k] * (1 - tx) + y[k + 1] * tx) * (1 - ty) + (y[k + S] * (1 - tx) + y[k + S + 1] * tx) * ty;
+      ai[py * W + px] = clamp(Math.round(v * 255), 0, 255);
+    }
+  }
+}
 async function findSubject() {
   if (!N || busy) return;
   busy = true; setBusy(true);
@@ -438,20 +458,10 @@ async function findSubject() {
     }
     const ort = window.ort;
     const res = await session.run({ input: new ort.Tensor('float32', inp, [1, 3, S, S]) }, ['output']);
-    const y = res.output.data;
+    aiRaw = res.output.data.slice();
+    $('#pConf').disabled = false;
     pushUndo({ kind: 'ai', data: ai.slice() });
-    // bilinear upsample of the 1024 x 1024 mask to the photo size
-    for (let py = 0; py < H; py++) {
-      let fy = (py + 0.5) * S / H - 0.5; fy = clamp(fy, 0, S - 1);
-      const iy = Math.min(fy | 0, S - 2), ty = fy - iy;
-      for (let px = 0; px < W; px++) {
-        let fx = (px + 0.5) * S / W - 0.5; fx = clamp(fx, 0, S - 1);
-        const ix = Math.min(fx | 0, S - 2), tx = fx - ix;
-        const k = iy * S + ix;
-        const v = (y[k] * (1 - tx) + y[k + 1] * tx) * (1 - ty) + (y[k + S] * (1 - tx) + y[k + S + 1] * tx) * ty;
-        ai[py * W + px] = clamp(Math.round(v * 255), 0, 255);
-      }
-    }
+    applyAi();
     progress(0.99);
     status('Refining edges…');
     await nextFrame();
@@ -464,6 +474,42 @@ async function findSubject() {
     status('The AI model could not run here (' + (e && e.message ? e.message : 'unknown error') + '). You can still cut out by hand: paint with Keep and Remove, and the edges will snap to the photo.', 'error');
   } finally { busy = false; setBusy(false); progress(null); }
 }
+// The model's grey "maybe" areas show up as ghostly haze in a cutout. Make each pixel a clear yes or no
+// (the full-resolution edge refinement adds the soft edge back where the photo really has one),
+// drop small floating specks and fill pinholes.
+function cleanMask(src, S, thr) {
+  const n = S * S;
+  const lab = new Int32Array(n);
+  const stack = new Int32Array(n);
+  const sizes = [0];
+  const label = (arr, want, t) => {
+    lab.fill(0); sizes.length = 1;
+    for (let i = 0; i < n; i++) {
+      if (lab[i] || (arr[i] >= t) !== want) continue;
+      const id = sizes.length; let sp = 0, cnt = 0;
+      stack[sp++] = i; lab[i] = id;
+      while (sp) {
+        const k = stack[--sp]; cnt++;
+        const x = k % S;
+        const nb = [x > 0 ? k - 1 : -1, x < S - 1 ? k + 1 : -1, k - S, k + S];
+        for (const j of nb) if (j >= 0 && j < n && !lab[j] && (arr[j] >= t) === want) { lab[j] = id; stack[sp++] = j; }
+      }
+      sizes.push(cnt);
+    }
+    let mx = 0; for (const v of sizes) if (v > mx) mx = v; return mx;
+  };
+  const out = new Float32Array(n);
+  const biggest = label(src, true, thr);
+  const minKeep = Math.max(120, biggest * 0.002);
+  for (let i = 0; i < n; i++) out[i] = lab[i] && sizes[lab[i]] >= minKeep ? 1 : 0;
+  // fill holes smaller than 0.05% of the image (gaps that are really part of the subject)
+  label(out, false, 0.5);
+  for (let i = 0; i < n; i++) if (lab[i] && sizes[lab[i]] < n * 0.0005) out[i] = 1;
+  // light anti-aliasing so the upscaled outline has no stair-steps
+  const sm = box(box(out, S, S, 1), S, S, 1);
+  return sm;
+}
+
 function setBusy(b) { document.body.classList.toggle('busy', b); $('#aiBtn').disabled = b; }
 
 /* ---------------- undo ---------------- */
@@ -909,6 +955,11 @@ bindRange('pSmooth', P, 'smooth', (v) => (v === 0 ? 'Off' : v.toFixed(1)), sched
 bindRange('pHard', P, 'hard', pct, scheduleRefineAll);
 bindRange('pShift', P, 'shift', (v) => (v > 0 ? '+' : '') + Math.round(v * 100), scheduleRefineAll);
 bindRange('pDefringe', P, 'defringe', pct, scheduleRefineAll);
+let confTimer = 0;
+bindRange('pConf', P, 'conf', pct, () => {
+  clearTimeout(confTimer);
+  confTimer = setTimeout(() => { if (aiRaw) { applyAi(); refine(0, 0, W, H); draw(); } }, 120);
+});
 $('#snap').addEventListener('change', (e) => { brush.snap = e.target.checked; });
 $('#resetEdges').addEventListener('click', () => {
   Object.assign(P, { detail: 1, smooth: 0, hard: 0.35, shift: 0, defringe: 0.7 });
