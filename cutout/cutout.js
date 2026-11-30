@@ -387,19 +387,20 @@ async function fetchModel(key) {
   for (const base of CONFIG.modelBases) {
     try {
       const buf = new Uint8Array(m.size);
-      let done = 0, offset = 0;
-      const parts = await Promise.all(m.chunks.map(async (h) => {
+      const starts = []; let pos = 0;
+      for (let i = 0; i < m.chunks.length; i++) { starts.push(pos); pos += Math.min(4 << 20, m.size - pos); }
+      let done = 0;
+      await Promise.all(m.chunks.map(async (h, i) => {
         const r = await fetch(base + h + CONFIG.chunkExt);
         if (!r.ok) throw new Error('HTTP ' + r.status);
         const b = new Uint8Array(await r.arrayBuffer());
+        buf.set(b, starts[i]);
         done += b.byteLength;
         progress(done / m.size * 0.9);
         status(`Downloading the AI model (once only): ${(done / 1e6).toFixed(0)} of ${(m.size / 1e6).toFixed(0)} MB`);
-        return b;
       }));
-      for (const b of parts) { buf.set(b, offset); offset += b.byteLength; }
-      if (offset !== m.size) throw new Error('size mismatch');
-      cachePut(key, buf.buffer);
+      if (done !== m.size) throw new Error('size mismatch');
+      pendingCache = [key, buf.buffer];
       return buf;
     } catch (e) { lastErr = e; }
   }
@@ -407,6 +408,7 @@ async function fetchModel(key) {
 }
 
 const sessions = {};
+let pendingCache = null;   // saved to the device after the first cutout, when memory is free again
 let gpuInfo = null;
 async function webgpuSupport() {
   if (gpuInfo) return gpuInfo;
@@ -473,16 +475,12 @@ async function runModel(key, session) {
     if (t.dispose) t.dispose();
     return out;
   };
-  if (key === 'birefnet') store.set(CRASH_KEY, '1');
-  let a;
-  try { a = await once(false); } finally { if (key === 'birefnet') store.set(CRASH_KEY, null); }
+  const a = await once(false);
   if (!m.mirror) return a;
   // second pass on the mirrored photo: each pass misses different thin parts (spoilers, skirts)
   status('Finding the subject (second pass)…');
   await nextFrame();
-  let b;
-  store.set(CRASH_KEY, '1');
-  try { b = await once(true); } finally { store.set(CRASH_KEY, null); }
+  const b = await once(true);
   for (let i = 0; i < n; i++) if (b[i] > a[i]) a[i] = b[i];   // keep what either pass is sure of
   return a;
 }
@@ -516,12 +514,17 @@ async function findSubject() {
     status('Loading the AI model…');
     let key = await pickModel();
     const attempt = async (k) => {
-      const session = await getSession(k);
-      lastModel = k;
-      status('Finding the subject…');
-      progress(0.95);
-      await nextFrame();
-      return runModel(k, session);
+      // If the phone runs out of memory, Safari reloads the page and nothing below gets to run.
+      // The marker survives the reload, so the next attempt uses the lighter model.
+      if (k === 'birefnet') store.set(CRASH_KEY, '1');
+      try {
+        const session = await getSession(k);
+        lastModel = k;
+        status('Finding the subject…');
+        progress(0.95);
+        await nextFrame();
+        return await runModel(k, session);
+      } finally { if (k === 'birefnet') store.set(CRASH_KEY, null); }
     };
     try { aiRaw = await attempt(key); }
     catch (e) {
@@ -539,6 +542,7 @@ async function findSubject() {
     await nextFrame();
     refine(0, 0, W, H);
     draw();
+    if (pendingCache) { const [k, b] = pendingCache; pendingCache = null; setTimeout(() => cachePut(k, b), 1500); }
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
     const note = birefnetCrashed && lastModel === 'isnet' && modelKey === 'auto' ? ' (BiRefNet stopped the page last time on this device, so the lighter model was used. Choose BiRefNet under AI model to try it again.)' : '';
     status(`Subject found in ${secs} s with ${MODELS[lastModel].label}.${note} Zoom in to check the edges; use the brushes or pen for anything missed.`, 'ok');
