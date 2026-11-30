@@ -39,9 +39,9 @@ Plain HTML, CSS and JavaScript, with no build step: `index.html`, `styles.css`, 
 
 A separate photo tool for cutting a subject out of its background with clean, smooth edges. Open `cutout/index.html` from the hosted site (for example `…/cutout/`).
 
-- **Find subject**: an AI model (ISNet) finds the subject on the device. The model downloads once (88 MB, or 44 MB for *Fast*) and is then cached.
+- **Find subject**: an AI model finds the subject on the device. On devices with WebGPU (recent iPhones, Macs and most desktop browsers) it uses **BiRefNet lite** (115 MB), run on the photo and its mirror image and averaged. Elsewhere it falls back to **ISNet** (88 MB). Models download once and are then cached. An *AI confidence* slider pulls in or drops parts the model was unsure about.
 - **Edge refinement**: the rough AI mask is refined at full resolution with a colour guided filter, so the outline follows the real edges in the photo. Sliders for edge detail, smoothing, sharpness, shifting the edge in or out, and removing background colour fringes.
 - **Keep / Remove brushes** with a *steady hand* stabiliser and optional snapping to edges, a **Hair** brush for fine detail, and a **Pen** for exact smooth curves on hard-edged objects.
 - Saves a full-resolution PNG (transparent or on a colour), optionally cropped to the subject.
 
-The model files come from `@imgly/background-removal-data` (AGPL-3.0); the WebAssembly runtime from `onnxruntime-web`. `tools/build_cutout_artifact.py` builds the version published as a Claude page.
+Model files are not stored in git. Run `python3 tools/prepare_cutout_models.py` to download them into `cutout/models/` and the runtime into `cutout/ort/` (BiRefNet: MIT, from `onnx-community/BiRefNet_lite-ONNX`, with its graph rewritten by `tools/cutout_fix_graph.py` so it fits WebGPU limits; ISNet: AGPL-3.0, from `@imgly/background-removal-data`). Without them, the hosted page loads ISNet and the runtime from public CDNs. `tools/build_cutout_artifact.py` builds the version published as a Claude page.

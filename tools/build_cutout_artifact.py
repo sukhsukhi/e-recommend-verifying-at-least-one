@@ -1,11 +1,11 @@
 """Builds Clean Cutout as a Claude artifact page.
 
-Usage: python3 tools/build_cutout_artifact.py OUT_DIR [MODEL_DIST_DIR ORT_DIST_DIR]
+Usage: python3 tools/build_cutout_artifact.py OUT_DIR [MODEL_DIR ORT_DIR]
 
-Writes OUT_DIR/index.html (CSS, JS and the sample photo inlined). If the npm package folders for
-@imgly/background-removal-data (its dist/) and onnxruntime-web (its dist/) are given, it also copies the
-model chunks to OUT_DIR/models/<hash>.bin and the WebAssembly runtime to OUT_DIR/ort/, because an
-artifact page may only fetch files published alongside it."""
+Writes OUT_DIR/index.html (CSS, JS and the sample photo inlined). Given the folders that
+tools/prepare_cutout_models.py fills (cutout/models and cutout/ort), it also copies the model chunks to
+OUT_DIR/models/<hash>.wasm (a type the artifact host serves) and the WebAssembly runtime to OUT_DIR/ort/,
+because an artifact page may only fetch files published alongside it."""
 import base64, pathlib, re, shutil, sys
 
 root = pathlib.Path(__file__).resolve().parent.parent / 'cutout'
@@ -19,7 +19,7 @@ css = (root / 'cutout.css').read_text()
 js = (root / 'cutout.js').read_text()
 body = re.search(r'<!--APP-->(.*?)<!--/APP-->', html, re.S).group(1)
 config = {
-    'ortScript': 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.wasm.min.js',
+    'ortScript': 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/ort.webgpu.min.js',
     'ortBase': 'ort/',
     'modelBases': ['models/'],
     'chunkExt': '.wasm',
@@ -48,7 +48,7 @@ if len(sys.argv) > 3:
     for h in hashes:
         shutil.copyfile(models / h, out / 'models' / (h + '.wasm'))
     (out / 'ort').mkdir(exist_ok=True)
-    for f in ('ort-wasm-simd-threaded.mjs', 'ort-wasm-simd-threaded.wasm'):
+    for f in ('ort-wasm-simd-threaded.asyncify.mjs', 'ort-wasm-simd-threaded.asyncify.wasm'):
         shutil.copyfile(ort / f, out / 'ort' / f)
     print(len(hashes), 'model chunks copied')
 print('wrote', out / 'index.html')

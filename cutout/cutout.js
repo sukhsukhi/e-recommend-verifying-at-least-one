@@ -7,19 +7,24 @@
 'use strict';
 
 const CONFIG = Object.assign({
-  ortScript: 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.wasm.min.js',
-  ortBase: 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/',
+  ortScript: 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/ort.webgpu.min.js',
+  ortBase: 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/',
   modelBases: ['models/', 'https://staticimgly.com/@imgly/background-removal-data/1.4.5/dist/'],
   chunkExt: '',
   sample: 'sample.jpg',
   sampleMask: 'sample-mask.png',
 }, window.CUTOUT_CONFIG || {});
 
-// ISNet weights from @imgly/background-removal-data 1.4.5 (AGPL-3.0), stored as 4 MB chunks.
+// BiRefNet lite (MIT licence, onnx-community/BiRefNet_lite-ONNX, fp16) is the main model. Its graph was
+// rewritten so no GPU shader needs more than 8 buffers (tools/fetch_cutout_models.py); it needs WebGPU.
+// ISNet (from @imgly/background-removal-data 1.4.5, AGPL-3.0) is the fallback for devices without WebGPU.
+// Both are stored as 4 MB chunks named by their SHA-256.
 const MODELS = {
-  best: { label: 'Best quality', size: 88188479, chunks: ['fe1b9f06af9d2147016884f4eb683d4dc540244a7453c3b742ae527725df2eec', '724543b36c7b5eddfbd7f55cb5a7c1676b2089c277611850c257efa42212d8a2', 'f9290547b2e34555536647c1e2ca456348170eef1aee05d8fd522f5a051f260c', '897d4d8a3f9f8c07f439300a5d81c8be4b0fcecf19ca6d77929b1750fedd8306', 'cbcda0a0c830ba51928e7935d9d3cfe1c4dc258bf117f2c76d047113ab8f9f8c', '4c44c8b64af9f044623ceace7cc55e0bc348394f7ff63629d46118c0a03c9c54', '8b2e3d773d7084c5cfac1c04d69d3586e4b8914a840d2b582dfde4940d698957', '024e3d8beaf517d25496b73e36b0e0498110652753273e0dd8b591ad7c1c9e2f', '1b8eaad4cd019b76e7eba964a38711a0bdeafbd10b6208c1107403a64dbd902a', '0c8c5c24237304482ccc70a50008b73c8ef53e4656068da32b635607cca0c8c9', 'a5b8c519c832bc46b2ae5a9887fac1e3d5cc76a04846d8c3544875c7f2b40960', '7b1dd767c5c1c0156b8d13bb34d4c1d11e014723b10cddc25c93e89a28e7cd96', '3f5638267419916c9d4d906ff25f721d3d2e034851ea01566f0d2d6f943550b8', '9927e74b3a0638d4cf5701e78e66d77476a4ba68c75831f1c8ea9117ec7f8809', '3315eb3c14ca3ff5c03c80fac58f486a14264dd0bb9c168c096f2bd2531ba438', '230f667e0332dc09ef08aacbf1992c40ce112192f95dfc14231a3ef515f9a2c7', 'e01a157b677e0e17815cd738dcda7e6daa268898d006b52b5d3604c439e6c96e', '529f1df7d027b0315090ba15d42ef32998cac2efd6783c62f6b11cedf4c548f3', '6cfd013f552a05e9fc81156e6d6de593668e0247a3970feae22e285c16d13e62', '3f31511c3c16a29cf81b32379f51ead2bd082677b48b1dcc11a66beeb37cc729', '01f6efcc8a01c727d99073ceede8e64c654fa3c4612b006e69e22dc663236943', '145d8355f50b7847de5d04815124790867fe1752a0013bdf6ce28882b5e0a2fc'] },
-  fast: { label: 'Fast', size: 44342436, chunks: ['b34a3e9350ad77140964b6a2e1e32cd9738acd9d01e5899b96be71901a22ef47', '8a85c22e472bed10198298a3d57480a5a90946dba88bddecf8b0bf0eafc06e70', '5faec25d2338ae8ca2c7bff72e954cebd40a04c5f34c4b6bb8ca6720fae40996', 'b9861d932a549be455fc8ebd8ce5d413049515bfdd3edd55e136dbe05dd34ef5', 'f070b4c4f512cfe8dd6936c3cb9a616f132894867d3d33304d83599eb6b55636', '10d02652d10fbc47bf93732ff9e8ad53eefbd3bd89ab3c1fbc15ddd740bea672', '014c9e0229363137e92b85ed3c6f56b1386c279cdd9af2d7f1960ed8428b5e94', '34dd3ad760f7e31b5e9144b8c387b8ecd6dc43116248c93c56dd7051ab525e3b', 'e7ca5cc3e0afd65581642a05ac91eb8ea4d0deb868df94b8981c910212526476', '0ad4ebb86cfdd847901427181b7a7804dba93d868c3cd5f11a294acf36c9413f', '9582c0375aed822c5577a814766c4afc6c096f4ccd3b0d08af6a1794987206a1'] },
+  birefnet: { label: 'BiRefNet', size: 114936838, ep: 'webgpu', input: 'input_image', output: 'output_image', norm: 'imagenet', logits: true, mirror: true, chunks: ['0e611fb3c332e461f35c3be16c788813c6ea7e83eb9e34ded9513892d802e4ef', '3d0eacdc136226340e27c6bb6892c3cf45940712938d37524c203bf436641461', '44a7b96a28cb65093d90a3f3110df2872f536a661c3b293744493f88d59d28d7', 'ee2493a0f4b5ef1345ee5363764ceb3b0a0b86460179c3f4582d783786aaca4e', 'b4bbaec6b5fd413ffcc9280e6ccbd64317cc6864793af3fb194b51045a9d9e22', '5cdf5bbc26395358d609705f12810a3a344b7b0ac381c60ae487f458ca54bfee', 'e2a0a41b5c035bace01f2d11ed97dd5e42a30990c13835738f8a6d6af631b3cb', '9e7bdc952916acd3989fdc4faaabdd8f0242a8765ae4787de336dd962f8b4af0', '6bab273bf5d6b10458d3a6b7aab0561c0b8cc71c23376ce06c43db91dccc2b06', 'ed7b93ae70e41efe73f64a8c7c567f4aa837f8112c597342eb97c4293cd2c27e', '978a71491475788bb6163dea61b176c87a577911d27672d98bcf932311610ab3', 'b354d347341ba5b3f1f91ab5b33ab9ab300931be79ac852ee6c8057093dc8e4d', 'fc9f072c4f1565117214784c4dd39e5630a31e1defe1b5f4f7f39bc0117d01e9', 'ad9f5c9cf8f65a9f4e918245da7f40d980c7e1b95323dff5eb93e2af1ba65c2e', 'dc542b92206680043a72ad35dc67419d982b01e1e1b977236421e7012a7a9d27', 'a66859b4937793731b3cc56e46c24781fe0a098e45adc716c0a20dbb4d9c5b11', '03cadbc6d98a508ea906c9ec4f3e6d06bc0e569f1e1305c2cc889b6f5fe295dd', 'd18e2f0d38b4623cae96a0b35fb0b62723d1b17a76eee5218ae4f0aeac277269', '956799d76452abc849590ada3e7ce6f9c9b00db9bcec2812adb25ebf9143c8d9', 'fc2f3860b809d654900dcfecc7ca670ffb577396627e56d7a8954989d4f97807', '05c9c248293c150e7e590a79fce5eef81dbbcbe49378bd284189babe692df47e', 'b585a34bf984478f84b0f3f997fab574fb87c3a3e4f9d3a81bbd5b24e7f64438', '566678f335729693ccd5f04a21afbfcd2cb990298a550003450720634d6f898b', '76f9c4b6ad643da886ff752a0573be7ef417ae4720b47d992c6227cad2194cc3', '2fcb2a6c2d4f92c8687bf11dede3593af8f2e8c57d54453b9ca7a2ebf9db3a02', 'd441f404332c14f1b8b5b2aab2e583e19d35fd4fe7d5e9f8347ef23b5bd3ebe0', 'd80d122f5e892eea7876530562f290bcb8f94c875cef88b6cc4a585c7be4ce3b', 'ca6625692edccb4c81563ec79142869b6f61d67cddb0b3f22f02ce85a199a71d'] },
+  isnet: { label: 'ISNet', size: 88188479, ep: 'wasm', input: 'input', output: 'output', norm: 'half', logits: false, mirror: false, chunks: ['fe1b9f06af9d2147016884f4eb683d4dc540244a7453c3b742ae527725df2eec', '724543b36c7b5eddfbd7f55cb5a7c1676b2089c277611850c257efa42212d8a2', 'f9290547b2e34555536647c1e2ca456348170eef1aee05d8fd522f5a051f260c', '897d4d8a3f9f8c07f439300a5d81c8be4b0fcecf19ca6d77929b1750fedd8306', 'cbcda0a0c830ba51928e7935d9d3cfe1c4dc258bf117f2c76d047113ab8f9f8c', '4c44c8b64af9f044623ceace7cc55e0bc348394f7ff63629d46118c0a03c9c54', '8b2e3d773d7084c5cfac1c04d69d3586e4b8914a840d2b582dfde4940d698957', '024e3d8beaf517d25496b73e36b0e0498110652753273e0dd8b591ad7c1c9e2f', '1b8eaad4cd019b76e7eba964a38711a0bdeafbd10b6208c1107403a64dbd902a', '0c8c5c24237304482ccc70a50008b73c8ef53e4656068da32b635607cca0c8c9', 'a5b8c519c832bc46b2ae5a9887fac1e3d5cc76a04846d8c3544875c7f2b40960', '7b1dd767c5c1c0156b8d13bb34d4c1d11e014723b10cddc25c93e89a28e7cd96', '3f5638267419916c9d4d906ff25f721d3d2e034851ea01566f0d2d6f943550b8', '9927e74b3a0638d4cf5701e78e66d77476a4ba68c75831f1c8ea9117ec7f8809', '3315eb3c14ca3ff5c03c80fac58f486a14264dd0bb9c168c096f2bd2531ba438', '230f667e0332dc09ef08aacbf1992c40ce112192f95dfc14231a3ef515f9a2c7', 'e01a157b677e0e17815cd738dcda7e6daa268898d006b52b5d3604c439e6c96e', '529f1df7d027b0315090ba15d42ef32998cac2efd6783c62f6b11cedf4c548f3', '6cfd013f552a05e9fc81156e6d6de593668e0247a3970feae22e285c16d13e62', '3f31511c3c16a29cf81b32379f51ead2bd082677b48b1dcc11a66beeb37cc729', '01f6efcc8a01c727d99073ceede8e64c654fa3c4612b006e69e22dc663236943', '145d8355f50b7847de5d04815124790867fe1752a0013bdf6ce28882b5e0a2fc'] },
 };
+
+if (CONFIG.models) for (const k in CONFIG.models) Object.assign(MODELS[k], CONFIG.models[k]);
 
 const MAX_PIXELS = 16_000_000;   // iOS Safari refuses canvases much larger than this
 const MAX_SIDE = 6000;
@@ -41,13 +46,13 @@ let imgCanvas, outCanvas, ovCanvas;
 let fileName = 'cutout';
 let isSample = false;
 
-const P = { detail: 1, smooth: 0, hard: 0.35, shift: 0, defringe: 0.7, conf: 0.5 };
+const P = { detail: 1, smooth: 0, hard: 0.5, shift: 0, defringe: 0.7, conf: 0.5 };
 const brush = { size: 40, hardness: 0.6, steady: 12, snap: true };
 let tool = 'keep';
 let mode = 'result';
 let bg = 'checker';
 let bgColour = '#ffffff';
-let modelKey = (navigator.maxTouchPoints > 1 && Math.min(screen.width, screen.height) < 700) ? 'fast' : 'best';
+let modelKey = 'auto';
 
 const view = { s: 1, x: 0, y: 0 };
 const stage = $('#stage');
@@ -402,6 +407,21 @@ async function fetchModel(key) {
 }
 
 const sessions = {};
+let gpuInfo = null;
+async function webgpuSupport() {
+  if (gpuInfo) return gpuInfo;
+  gpuInfo = { ok: false, f16: false };
+  try {
+    const a = navigator.gpu && await navigator.gpu.requestAdapter();
+    if (a) gpuInfo = { ok: true, f16: a.features.has('shader-f16') };
+  } catch { /* no WebGPU */ }
+  return gpuInfo;
+}
+async function pickModel() {
+  if (modelKey !== 'auto') return modelKey;
+  const g = await webgpuSupport();
+  return g.ok && g.f16 ? 'birefnet' : 'isnet';
+}
 async function getSession(key) {
   if (sessions[key]) return sessions[key];
   const ort = await loadOrt();
@@ -411,11 +431,48 @@ async function getSession(key) {
   status('Starting the AI model…');
   progress(0.93);
   await nextFrame();
-  sessions[key] = await ort.InferenceSession.create(bytes, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
+  sessions[key] = await ort.InferenceSession.create(bytes, { executionProviders: [MODELS[key].ep], graphOptimizationLevel: 'all' });
   return sessions[key];
 }
 
+// Runs the model on the photo squeezed to 1024 x 1024; returns a 0..1 mask at that size.
+async function runModel(key, session) {
+  const m = MODELS[key], S = AI_S, n = S * S;
+  const c = makeCanvas(S, S).getContext('2d', { willReadFrequently: true });
+  c.imageSmoothingQuality = 'high';
+  c.drawImage(imgCanvas, 0, 0, S, S);
+  const d = c.getImageData(0, 0, S, S).data;
+  const mean = m.norm === 'imagenet' ? [0.485, 0.456, 0.406] : [0.5, 0.5, 0.5];
+  const std = m.norm === 'imagenet' ? [0.229, 0.224, 0.225] : [1, 1, 1];
+  const once = async (flip) => {
+    const inp = new Float32Array(3 * n);
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+      const src = (y * S + (flip ? S - 1 - x : x)) * 4, i = y * S + x;
+      for (let ch = 0; ch < 3; ch++) inp[i + ch * n] = (d[src + ch] / 255 - mean[ch]) / std[ch];
+    }
+    const res = await session.run({ [m.input]: new window.ort.Tensor('float32', inp, [1, 3, S, S]) }, [m.output]);
+    const t = res[m.output];
+    const raw = t.data;
+    const out = new Float32Array(n);
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+      const v = raw[y * S + (flip ? S - 1 - x : x)];
+      out[y * S + x] = m.logits ? 1 / (1 + Math.exp(-v)) : v;
+    }
+    if (t.dispose) t.dispose();
+    return out;
+  };
+  const a = await once(false);
+  if (!m.mirror) return a;
+  // second pass on the mirrored photo, averaged: cleans up ragged bits on thin parts
+  status('Finding the subject (second pass)…');
+  await nextFrame();
+  const b = await once(true);
+  for (let i = 0; i < n; i++) a[i] = (a[i] + b[i]) / 2;
+  return a;
+}
+
 let busy = false;
+let lastModel = 'isnet';
 const AI_S = 1024;
 // Turn the model's 1024 x 1024 answer into the full-size mask, using the confidence setting.
 function applyAi() {
@@ -441,24 +498,23 @@ async function findSubject() {
   try {
     progress(0);
     status('Loading the AI model…');
-    const session = await getSession(modelKey);
-    status('Finding the subject…');
-    progress(0.95);
-    await nextFrame();
-    const S = 1024;
-    const c = makeCanvas(S, S).getContext('2d', { willReadFrequently: true });
-    c.imageSmoothingQuality = 'high';
-    c.drawImage(imgCanvas, 0, 0, S, S);
-    const d = c.getImageData(0, 0, S, S).data;
-    const inp = new Float32Array(3 * S * S);
-    for (let i = 0, n = S * S; i < n; i++) {
-      inp[i] = (d[i * 4] - 128) / 256;
-      inp[i + n] = (d[i * 4 + 1] - 128) / 256;
-      inp[i + 2 * n] = (d[i * 4 + 2] - 128) / 256;
+    let key = await pickModel();
+    const attempt = async (k) => {
+      const session = await getSession(k);
+      lastModel = k;
+      status('Finding the subject…');
+      progress(0.95);
+      await nextFrame();
+      return runModel(k, session);
+    };
+    try { aiRaw = await attempt(key); }
+    catch (e) {
+      if (key !== 'birefnet' || modelKey !== 'auto') throw e;
+      // this device's graphics chip could not run BiRefNet: fall back to ISNet on the processor
+      console.warn('BiRefNet failed, using ISNet', e);
+      key = 'isnet';
+      aiRaw = await attempt(key);
     }
-    const ort = window.ort;
-    const res = await session.run({ input: new ort.Tensor('float32', inp, [1, 3, S, S]) }, ['output']);
-    aiRaw = res.output.data.slice();
     $('#pConf').disabled = false;
     pushUndo({ kind: 'ai', data: ai.slice() });
     applyAi();
@@ -468,7 +524,7 @@ async function findSubject() {
     refine(0, 0, W, H);
     draw();
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
-    status(`Subject found in ${secs} s. Zoom in to check the edges; use the brushes or pen for anything missed.`, 'ok');
+    status(`Subject found in ${secs} s with ${MODELS[lastModel].label}. Zoom in to check the edges; use the brushes or pen for anything missed.`, 'ok');
   } catch (e) {
     console.error(e);
     status('The AI model could not run here (' + (e && e.message ? e.message : 'unknown error') + '). You can still cut out by hand: paint with Keep and Remove, and the edges will snap to the photo.', 'error');
@@ -962,7 +1018,7 @@ bindRange('pConf', P, 'conf', pct, () => {
 });
 $('#snap').addEventListener('change', (e) => { brush.snap = e.target.checked; });
 $('#resetEdges').addEventListener('click', () => {
-  Object.assign(P, { detail: 1, smooth: 0, hard: 0.35, shift: 0, defringe: 0.7 });
+  Object.assign(P, { detail: 1, smooth: 0, hard: 0.5, shift: 0, defringe: 0.7 });
   ['pDetail', 'pSmooth', 'pHard', 'pShift', 'pDefringe'].forEach((id) => { const el = $('#' + id); const k = { pDetail: 'detail', pSmooth: 'smooth', pHard: 'hard', pShift: 'shift', pDefringe: 'defringe' }[id]; el.value = P[k]; el.dispatchEvent(new Event('input')); });
 });
 
