@@ -432,6 +432,13 @@ async function getSession(key) {
   const ort = await loadOrt();
   ort.env.wasm.wasmPaths = new URL(CONFIG.ortBase, location.href).href;
   ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 2) : 1;
+  if (CONFIG.ortWasmParts && !ort.env.wasm.wasmBinary) {
+    // the runtime is published in parts where the host limits file size; join them here
+    const parts = await Promise.all(CONFIG.ortWasmParts.map(async (u) => { const r = await fetch(u); if (!r.ok) throw new Error('runtime HTTP ' + r.status); return new Uint8Array(await r.arrayBuffer()); }));
+    const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    let o = 0; for (const p of parts) { all.set(p, o); o += p.length; }
+    ort.env.wasm.wasmBinary = all.buffer;
+  }
   const bytes = await fetchModel(key);
   status('Starting the AI model…');
   progress(0.93);

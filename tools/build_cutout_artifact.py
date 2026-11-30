@@ -23,6 +23,7 @@ config = {
     'ortBase': 'ort/',
     'modelBases': ['models/'],
     'chunkExt': '.wasm',
+    'ortWasmParts': ['ort/runtime-part1.wasm', 'ort/runtime-part2.wasm'],
     'sample': data_uri(root / 'sample.jpg', 'image/jpeg'),
     'sampleMask': data_uri(root / 'sample-mask.png', 'image/png'),
 }
@@ -48,7 +49,11 @@ if len(sys.argv) > 3:
     for h in hashes:
         shutil.copyfile(models / h, out / 'models' / (h + '.wasm'))
     (out / 'ort').mkdir(exist_ok=True)
-    for f in ('ort-wasm-simd-threaded.asyncify.mjs', 'ort-wasm-simd-threaded.asyncify.wasm'):
-        shutil.copyfile(ort / f, out / 'ort' / f)
+    shutil.copyfile(ort / 'ort-wasm-simd-threaded.asyncify.mjs', out / 'ort' / 'ort-wasm-simd-threaded.asyncify.mjs')
+    # the artifact host serves files up to 16 MB, so the 26 MB runtime goes up in two parts
+    wasm = (ort / 'ort-wasm-simd-threaded.asyncify.wasm').read_bytes()
+    half = (len(wasm) + 1) // 2
+    (out / 'ort' / 'runtime-part1.wasm').write_bytes(wasm[:half])
+    (out / 'ort' / 'runtime-part2.wasm').write_bytes(wasm[half:])
     print(len(hashes), 'model chunks copied')
 print('wrote', out / 'index.html')
