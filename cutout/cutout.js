@@ -46,7 +46,7 @@ let imgCanvas, outCanvas, ovCanvas;
 let fileName = 'cutout';
 let isSample = false;
 
-const P = { detail: 1, smooth: 0, hard: 0.5, shift: 0, defringe: 0.7, conf: 0.5 };
+const P = { detail: 0.6, smooth: 0, hard: 0.85, shift: 0, defringe: 0.3, conf: 0.5 };
 const brush = { size: 40, hardness: 0.6, steady: 12, snap: true };
 let tool = 'keep';
 let mode = 'result';
@@ -417,8 +417,13 @@ async function webgpuSupport() {
   } catch { /* no WebGPU */ }
   return gpuInfo;
 }
+// If BiRefNet crashed the page last time (e.g. the phone ran out of memory), stay on ISNet.
+const CRASH_KEY = 'clean-cutout-birefnet-running';
+const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* storage blocked */ } } };
+const birefnetCrashed = store.get(CRASH_KEY) === '1';
 async function pickModel() {
   if (modelKey !== 'auto') return modelKey;
+  if (birefnetCrashed) return 'isnet';
   const g = await webgpuSupport();
   return g.ok && g.f16 ? 'birefnet' : 'isnet';
 }
@@ -461,13 +466,17 @@ async function runModel(key, session) {
     if (t.dispose) t.dispose();
     return out;
   };
-  const a = await once(false);
+  if (key === 'birefnet') store.set(CRASH_KEY, '1');
+  let a;
+  try { a = await once(false); } finally { if (key === 'birefnet') store.set(CRASH_KEY, null); }
   if (!m.mirror) return a;
-  // second pass on the mirrored photo, averaged: cleans up ragged bits on thin parts
+  // second pass on the mirrored photo: each pass misses different thin parts (spoilers, skirts)
   status('Finding the subject (second pass)…');
   await nextFrame();
-  const b = await once(true);
-  for (let i = 0; i < n; i++) a[i] = (a[i] + b[i]) / 2;
+  let b;
+  store.set(CRASH_KEY, '1');
+  try { b = await once(true); } finally { store.set(CRASH_KEY, null); }
+  for (let i = 0; i < n; i++) if (b[i] > a[i]) a[i] = b[i];   // keep what either pass is sure of
   return a;
 }
 
@@ -524,7 +533,8 @@ async function findSubject() {
     refine(0, 0, W, H);
     draw();
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
-    status(`Subject found in ${secs} s with ${MODELS[lastModel].label}. Zoom in to check the edges; use the brushes or pen for anything missed.`, 'ok');
+    const note = birefnetCrashed && lastModel === 'isnet' && modelKey === 'auto' ? ' (BiRefNet stopped the page last time on this device, so the lighter model was used. Choose BiRefNet under AI model to try it again.)' : '';
+    status(`Subject found in ${secs} s with ${MODELS[lastModel].label}.${note} Zoom in to check the edges; use the brushes or pen for anything missed.`, 'ok');
   } catch (e) {
     console.error(e);
     status('The AI model could not run here (' + (e && e.message ? e.message : 'unknown error') + '). You can still cut out by hand: paint with Keep and Remove, and the edges will snap to the photo.', 'error');
@@ -1018,7 +1028,7 @@ bindRange('pConf', P, 'conf', pct, () => {
 });
 $('#snap').addEventListener('change', (e) => { brush.snap = e.target.checked; });
 $('#resetEdges').addEventListener('click', () => {
-  Object.assign(P, { detail: 1, smooth: 0, hard: 0.5, shift: 0, defringe: 0.7 });
+  Object.assign(P, { detail: 0.6, smooth: 0, hard: 0.85, shift: 0, defringe: 0.3 });
   ['pDetail', 'pSmooth', 'pHard', 'pShift', 'pDefringe'].forEach((id) => { const el = $('#' + id); const k = { pDetail: 'detail', pSmooth: 'smooth', pHard: 'hard', pShift: 'shift', pDefringe: 'defringe' }[id]; el.value = P[k]; el.dispatchEvent(new Event('input')); });
 });
 
