@@ -17,6 +17,10 @@ THEMES = {
     'light': dict(glow=(247, 248, 250), edge=(196, 200, 207), floor_near=(206, 210, 216), floor_far=(232, 234, 238), refl=0.32, shadow=0.6),
 }
 T = THEMES[theme]
+import os
+# Shots taken from above see less of a floor reflection: REFL_LEN shortens it, REFL_K weakens it.
+REFL_LEN = float(os.environ.get('REFL_LEN', '1'))
+T['refl'] *= float(os.environ.get('REFL_K', '1'))
 
 # --- the car, cropped to its outline ---
 car = Image.open(src).convert('RGBA')
@@ -24,8 +28,8 @@ a = np.asarray(car)[..., 3]
 ys, xs = np.nonzero(a > 8)
 car = car.crop((xs.min(), ys.min(), xs.max() + 1, ys.max() + 1))
 
-# scale so the car fills ~86% of the width (or 62% of the height for tall, front-on shots)
-k = min(OW * 0.86 / car.width, OH * 0.62 / car.height)
+# scale so the car fills ~80% of the width (or 54% of the height for tall, front-on shots)
+k = min(OW * 0.80 / car.width, OH * 0.54 / car.height)
 car = car.resize((round(car.width * k), round(car.height * k)), Image.LANCZOS)
 C = np.asarray(car).astype(np.float32) / 255
 cw, ch = car.size
@@ -84,7 +88,7 @@ valid = (srcy >= 0) & (srcy < ch) & (ry >= ground[None, :])
 srcy = np.clip(srcy, 0, ch - 1)
 cols = np.broadcast_to(np.arange(cw), srcy.shape)
 R = C[srcy, cols] * valid[..., None]
-dist = (ry - ground[None, :]) / (ch * 0.45)
+dist = (ry - ground[None, :]) / (ch * 0.45 * REFL_LEN)
 fade = np.clip(1 - dist, 0, 1) ** 1.8 * T['refl']
 R_img = Image.fromarray((np.clip(R, 0, 1) * 255).astype(np.uint8), 'RGBA')
 R_soft = np.asarray(R_img.filter(ImageFilter.GaussianBlur(max(2, ch * 0.006)))).astype(np.float32) / 255
