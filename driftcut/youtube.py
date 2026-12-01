@@ -369,7 +369,7 @@ def render_card(text: str, sub: str, bg_clip: str | None, bg_t: float, length: f
         vf = f"[0:v]fps=30"
         inp = ["-f", "lavfi", "-i", f"color=c=0x101010:s={W}x{H}:d={length:.3f}:r=30"]
     if FONT and text:
-        vf += (f",drawtext=fontfile={FONT}:text='{_esc(text)}':fontsize=84:fontcolor=white:"
+        vf += (f",drawtext=fontfile={FONT}:text='{_esc(text)}':fontsize=112:fontcolor=white:"
                f"x=(w-text_w)/2:y=(h-text_h)/2:shadowcolor=black@0.6:shadowx=3:shadowy=3")
     vf += f",fade=t=in:d={fade},fade=t=out:st={length - fade:.3f}:d={fade},format=yuv420p[v]"
     run(["ffmpeg", "-v", "error", "-y", *inp, "-f", "lavfi", "-t", f"{length:.3f}", "-i",
