@@ -212,6 +212,44 @@ def cmd_auto(args) -> None:
         render(plan2, clips, out2, None, 0.0, cfg["fps"], False, log=log)
 
 
+def cmd_youtube(args) -> None:
+    from .youtube import (analyse, apply_clip_labels, clip_ids, contact_sheets, ingest, plan_youtube,
+                          render_youtube, thumbnails)
+    require_ffmpeg()
+    work = Path(args.work).expanduser()
+    log("Ingesting clips (download -> 1080p working copy -> delete original)...")
+    clips = clip_ids(ingest(args.inputs, work, log=log, workers=args.workers))
+    if not clips:
+        raise SystemExit("No clips ingested.")
+    first, last = clips[min(clips)]["filmed"], clips[max(clips)]["filmed"]
+    log(f"  {len(clips)} clips, filmed {first[:16]} -> {last[:16]}")
+    (work / "clips.json").write_text(json.dumps(clips, indent=1))
+    if args.ingest_only:
+        return
+    if args.sheets:
+        log(f"  contact sheets in {contact_sheets(clips, work)}")
+    log("Analysing footage...")
+    windows = analyse(clips, work, log=log)
+    labels = Path(args.labels) if args.labels else work / "clip_labels.json"
+    if labels.exists():
+        apply_clip_labels(windows, labels)
+        log(f"  applied hand labels from {labels}")
+    else:
+        log("  (no clip labels: shaky/pocket shots are only caught by the offline checks)")
+    plan = plan_youtube(clips, windows, minutes=args.minutes, title=args.title)
+    plan_path = work / "youtube.plan.json"
+    plan_path.write_text(json.dumps(plan, indent=1))
+    log(f"Plan: {len(plan['segments'])} segments, {plan['total'] / 60:.1f} min, chapters: " + " | ".join(plan["chapters"]))
+    if args.plan_only:
+        return
+    out = Path(args.output).expanduser()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    log("Rendering (this takes a while for a long video)...")
+    render_youtube(plan, out, log=log)
+    for p in thumbnails(plan, windows, out.parent / (out.stem + "_thumbnails")):
+        log(f"  thumbnail: {p}")
+
+
 def cmd_beat(args) -> None:
     from .beatmaker import make_beat, save_wav
     save_wav(args.output, make_beat(args.bpm, args.bars, tape_stop=not args.no_tape_stop))
@@ -270,6 +308,19 @@ def main(argv: list[str] | None = None) -> None:
     au.add_argument("--review-rounds", type=int, default=2)
     au.add_argument("--model", default="claude-opus-5-5")
     au.set_defaults(func=cmd_auto)
+
+    yt = sub.add_parser("youtube", help="long-form chronological YouTube vlog edit from many clips")
+    yt.add_argument("inputs", nargs="+", help="Google Drive folder link(s), file links, or local folders")
+    yt.add_argument("-o", "--output", default="youtube_edit.mp4")
+    yt.add_argument("--work", default="driftcut_youtube_work", help="work folder (resumable)")
+    yt.add_argument("--minutes", type=float, default=15)
+    yt.add_argument("--title", default="")
+    yt.add_argument("--labels", help="per-clip labels JSON (default: <work>/clip_labels.json)")
+    yt.add_argument("--sheets", action="store_true", help="write a contact sheet per clip for checking by eye")
+    yt.add_argument("--workers", type=int, default=2)
+    yt.add_argument("--ingest-only", action="store_true")
+    yt.add_argument("--plan-only", action="store_true")
+    yt.set_defaults(func=cmd_youtube)
 
     b = sub.add_parser("beat", help="generate an original royalty-free boom bap beat (wav)")
     b.add_argument("-o", "--output", default="beat.wav")
