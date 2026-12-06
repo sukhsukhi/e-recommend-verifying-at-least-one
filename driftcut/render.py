@@ -65,6 +65,28 @@ def beat_sync(plan: dict, clips: dict[str, ClipInfo], beats: list[float], music_
         s["start"], s["end"] = round(start, 3), round(min(start + src_len, clip_dur), 3)
 
 
+def _lerp_expr(keys: list[tuple[float, float]], tvar: str) -> str:
+    """Piecewise-linear ffmpeg expression through (time, value) keyframes."""
+    keys = sorted(keys)
+    expr = f"{keys[-1][1]:.4f}"
+    for (t0, v0), (t1, v1) in reversed(list(zip(keys, keys[1:]))):
+        seg = f"({v0:.4f}+({v1 - v0:.4f})*(({tvar})-{t0:.3f})/{max(t1 - t0, 1e-3):.3f})"
+        expr = f"if(lt({tvar},{t1:.3f}),{seg},{expr})"
+    return f"if(lt({tvar},{keys[0][0]:.3f}),{keys[0][1]:.4f},{expr})"
+
+
+def track_filter(seg: dict, W: int, H: int, fps: float) -> str:
+    """Smooth follow-zoom: seg['track'] = [[src_time, cx, cy, zoom], ...] (cx, cy as 0-1 of the frame)."""
+    k = seg["track"]
+    T = f"({seg['start']:.3f}+it*{seg['speed']})"
+    z = _lerp_expr([(a[0], a[3]) for a in k], T)
+    cx = _lerp_expr([(a[0], a[1]) for a in k], T)
+    cy = _lerp_expr([(a[0], a[2]) for a in k], T)
+    x = f"clip(({cx})*iw-iw/zoom/2,0,iw-iw/zoom)"
+    y = f"clip(({cy})*ih-ih/zoom/2,0,ih-ih/zoom)"
+    return f"zoompan=z='{z}':x='{x}':y='{y}':d=1:s={W}x{H}:fps={fps}"
+
+
 def _atempo(speed: float) -> str:
     parts, s = [], speed
     while s < 0.5:
@@ -92,6 +114,8 @@ def render_segment(seg: dict, clip: ClipInfo, out: Path, plan: dict, fps: int, w
     interp = seg["speed"] < 0.95 and (smooth_slowmo or clip.fps * seg["speed"] < fps - 1)
     if not interp:
         vf.append(f"fps={fps}")
+    if seg.get("track"):  # keep the frame timing it receives (slow-mo frames are interpolated further down)
+        vf.append(track_filter(seg, W, H, clip.fps * seg["speed"] if interp else fps))
     effect = seg["effect"]
     if seg.get("zoom", 1) > 1.01:  # punch in on the car (4K sources can zoom ~2x and stay full-HD sharp)
         z = float(seg["zoom"])
