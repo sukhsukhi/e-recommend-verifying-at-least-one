@@ -93,8 +93,8 @@ def _plan(windows, duration, bpm, slowmo, aspect, grade, mute, banned) -> dict:
     total_beats = max(8, int(round(duration / beat / 2)) * 2)
     slots: list[dict] = []
     if slowmo:
-        n_slow = 2 if total_beats >= 34 else 1  # mid-edit slow-mo(s) besides the finale
-        finale_beats = 3 * shot_beats
+        n_slow = 0  # owner: one short slow-mo moment only (the finale)
+        finale_beats = 2 * shot_beats
         middle = total_beats - finale_beats - n_slow * 2 * shot_beats
         n_normal = max(2, middle // shot_beats)
         positions = [int(n_normal * (i + 1) / (n_slow + 1)) for i in range(n_slow)]
@@ -170,7 +170,7 @@ def _plan(windows, duration, bpm, slowmo, aspect, grade, mute, banned) -> dict:
         if s["kind"] == "normal":
             seg = {"clip": w.clip, "start": w.start, "end": round(w.start + shot_beats * beat, 4), "speed": 1.0}
         else:
-            beats = (3 if s["kind"] == "finale" else 2) * shot_beats
+            beats = 2 * shot_beats  # one short slow-mo (~2.7s)
             src = beats * beat * 0.5
             # needs more source than one window: centre it, else extend backwards/forwards,
             # but never into a bad moment or footage used by another shot
@@ -198,7 +198,7 @@ def _plan(windows, duration, bpm, slowmo, aspect, grade, mute, banned) -> dict:
         by_win = {w.id: w for w in windows}
         cands = sorted((g for g in segments[1:-1] if g["speed"] == 1.0),
                        key=lambda g: -by_win[g["window"]].closeness)
-        max_slow = max(3, int(0.4 * len(segments) + 0.5))
+        max_slow = 1  # never stretch with extra slow-mo: the owner finds more than one too much
         for g in cands:
             if used_beats + shot_beats > total_beats or sum(x["speed"] < 1 for x in segments) >= max_slow:
                 break

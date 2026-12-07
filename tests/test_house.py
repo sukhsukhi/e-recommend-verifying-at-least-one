@@ -44,7 +44,7 @@ def test_length_and_beats(seed):
     windows = make_windows(seed=seed, bad_rate=0.1)
     plan = plan_house(windows, duration=28, bpm=88)
     total = sum((s["end"] - s["start"]) / s["speed"] for s in plan["segments"])
-    assert 0.8 * 28 <= total <= 28 + BEAT
+    assert 0.75 * 28 <= total <= 28 + BEAT
     for s in plan["segments"]:  # every shot is a whole number of beats
         beats = (s["end"] - s["start"]) / s["speed"] / BEAT
         assert abs(beats - round(beats)) < 0.01
@@ -54,7 +54,7 @@ def test_slowmo_is_capped():
     windows = make_windows(n_clips=1, per_clip=14, bad_rate=0.4, seed=3)
     plan = plan_house(windows, duration=28, bpm=88)
     segs = plan["segments"]
-    assert sum(s["speed"] < 1 for s in segs) <= max(3, round(0.4 * len(segs)))
+    assert sum(s["speed"] < 1 for s in segs) <= 1
 
 
 def test_too_little_footage_raises():
