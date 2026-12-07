@@ -26,8 +26,15 @@ def log(msg: str) -> None:
 def load_clips(inputs: list[str]) -> dict[str, ClipInfo]:
     from .fetch import fetch, is_url
     paths: list[Path] = []
-    for i in inputs:
-        p = fetch(i, log=log) if is_url(i) else Path(i).expanduser()
+    from .fetch import FOLDER_RE, list_drive_folder
+    expanded = []
+    for i in inputs:  # Drive folder links -> every video file inside
+        if is_url(i) and FOLDER_RE.search(i):
+            expanded += [fid for fid, name in list_drive_folder(i) if Path(name).suffix.lower() in VIDEO_EXTS]
+        else:
+            expanded.append(i)
+    for i in expanded:
+        p = fetch(i, log=log) if (is_url(i) or (len(i) > 20 and not Path(i).exists())) else Path(i).expanduser()
         if not p.exists():
             raise SystemExit(f"Not found: {p}")
         paths += find_media(p, VIDEO_EXTS)
@@ -138,6 +145,9 @@ def cmd_auto(args) -> None:
             cfg[k] = getattr(args, k)
     if args.sound:
         cfg["mute"] = False
+    if cfg.get("loop") and not args.no_loop:
+        args.loop = True
+        args.loop_bpm = args.loop_bpm or cfg["bpm"]
     clips = load_clips(args.inputs)
     log(f"Found {len(clips)} clip(s). Analysing footage...")
     analyses, _ = do_analyze(clips)
@@ -332,7 +342,8 @@ def main(argv: list[str] | None = None) -> None:
     au.add_argument("--no-review", action="store_true", help="skip the final self-check")
     au.add_argument("--review-rounds", type=int, default=2)
     au.add_argument("--model", default="claude-opus-5-5")
-    au.add_argument("--loop", action="store_true", help="make the result a seamless loop (Instagram)")
+    au.add_argument("--loop", action="store_true", help="make the result a seamless loop (on by default in house style)")
+    au.add_argument("--no-loop", action="store_true", help="don't make it a seamless loop")
     au.add_argument("--loop-bpm", type=float, help="with --loop: make the loop a whole number of bars at this BPM")
     au.set_defaults(func=cmd_auto)
 

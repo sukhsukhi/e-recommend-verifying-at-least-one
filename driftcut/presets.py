@@ -4,11 +4,11 @@ slow-mo on the closest passes, clean runs only, never the same track section twi
 
 PRESETS = {
     "house": {
-        "aspect": "9:16", "grade": "natural", "duration": 28.0, "bpm": 88.0, "mute": True,
-        "slowmo": True, "fps": 30,
+        "aspect": "9:16", "grade": "clean", "duration": 28.0, "bpm": 88.0, "mute": True,
+        "slowmo": True, "fps": 30, "loop": True,
     },
     "house-sound": {  # same, but keep the engine sound
-        "aspect": "9:16", "grade": "natural", "duration": 28.0, "bpm": 88.0, "mute": False,
-        "slowmo": True, "fps": 30,
+        "aspect": "9:16", "grade": "clean", "duration": 28.0, "bpm": 88.0, "mute": False,
+        "slowmo": True, "fps": 30, "loop": True,
     },
 }
