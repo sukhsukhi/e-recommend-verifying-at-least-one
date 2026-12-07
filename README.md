@@ -112,6 +112,23 @@ With Claude enabled you can be much more specific, e.g. *"start with the tandem 
 
 Effects: `none`, `flash`, `zoom_punch`, `shake`. Add `"trim_top": 0.2` to a shot to crop spectators' feet off the top edge, or `"zoom": 2, "focus": [0.7, 0.4]` to punch in on a far-away car (4K footage stays full-HD sharp up to 2x). Grades: `none`, `punchy`, `gritty`, `cinematic`, `neon_night`, `black_white`, `vintage`.
 
+## Seamless Instagram loops
+
+Reels replay automatically - a loop that never looks like it ends gets watched again.
+
+```bash
+driftcut loop edit.mp4 -o edit_loop.mp4 --bpm 88     # turn any finished video into a seamless loop
+driftcut auto ./clips -o reel.mp4 --loop --loop-bpm 88   # or do it as part of an edit
+```
+
+It compares frames near the start and end, picks the pair that look most alike (car in the same place,
+same framing, same brightness - edge-based, so a small far-away car still counts), trims to them and dissolves
+the last 0.4s into the first 0.4s, so the final frame *is* the opening frame. With `--bpm` the loop is made a
+whole number of bars with an invisible speed change (max 6%), so music added in Instagram stays on beat every
+time it restarts. A `*.seam.jpg` shows the last 3 frames next to the first 3 so you can check the join.
+
+Tip: a single continuous lap is the perfect loop - it ends where it starts.
+
 ## Original music
 
 No track? `driftcut beat -o beat.wav --bpm 88 --bars 11` makes an original, royalty-free boom bap beat

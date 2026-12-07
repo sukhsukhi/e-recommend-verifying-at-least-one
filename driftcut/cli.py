@@ -112,6 +112,7 @@ def cmd_edit(args) -> None:
         return
     log("Rendering...")
     render(plan, clips, out, music_path, args.music_start, args.fps, args.smooth_slowmo, args.keep_temp, log=log)
+    _maybe_loop(args, out)
 
 
 def cmd_render(args) -> None:
@@ -120,6 +121,7 @@ def cmd_render(args) -> None:
     clips = {cid: probe(Path(p), cid) for cid, p in plan["sources"].items()}
     out = Path(args.output) if args.output else Path(args.plan).with_name(Path(args.plan).name.replace(".plan.json", "") + ".mp4")
     render(plan, clips, out, plan.get("music"), plan.get("music_start", 0.0), args.fps, args.smooth_slowmo, log=log)
+    _maybe_loop(args, out)
 
 
 def cmd_auto(args) -> None:
@@ -205,6 +207,7 @@ def cmd_auto(args) -> None:
                 banned.add(w.id)
             log(f"  fixing shot {f['shot']}: {f['problem']} -> {f['fix']}")
         save_labels(labels_path, windows)
+    _maybe_loop(args, out)
     for extra in [a for a in (args.also or "").split(",") if a]:
         plan2 = dict(plan, aspect=extra)
         out2 = out.with_name(out.stem + "_" + extra.replace(":", "x") + out.suffix)
@@ -250,6 +253,24 @@ def cmd_youtube(args) -> None:
         log(f"  thumbnail: {p}")
 
 
+def cmd_loop(args) -> None:
+    from .loop import make_loop
+    require_ffmpeg()
+    out = args.output or str(Path(args.input).with_name(Path(args.input).stem + "_loop.mp4"))
+    rep = make_loop(args.input, out, search=args.search, xfade=args.xfade, bpm=args.bpm, log=log)
+    log(f"  done: {out} ({rep['loop_length']:.1f}s" + (f", {rep['bars']} bars" if "bars" in rep else "") + ")")
+
+
+def _maybe_loop(args, out: Path) -> None:
+    if getattr(args, "loop", False):
+        from .loop import make_loop
+        log("Making it a seamless loop...")
+        tmp = out.with_name(out.stem + "_preloop" + out.suffix)
+        out.replace(tmp)
+        make_loop(str(tmp), str(out), search=4.0, bpm=getattr(args, "loop_bpm", None), log=log)
+        tmp.unlink(missing_ok=True)
+
+
 def cmd_beat(args) -> None:
     from .beatmaker import make_beat, save_wav
     save_wav(args.output, make_beat(args.bpm, args.bars, tape_stop=not args.no_tape_stop))
@@ -275,6 +296,8 @@ def main(argv: list[str] | None = None) -> None:
     e.add_argument("--plan-out", help="where to save the plan JSON")
     e.add_argument("--smooth-slowmo", action="store_true", help="motion-interpolated slow-mo (slow to render)")
     e.add_argument("--keep-temp", action="store_true")
+    e.add_argument("--loop", action="store_true", help="make the result a seamless loop (Instagram)")
+    e.add_argument("--loop-bpm", type=float, help="with --loop: make the loop a whole number of bars at this BPM")
     e.set_defaults(func=cmd_edit)
 
     a = sub.add_parser("analyze", help="list the most action-packed moments in your clips")
@@ -288,6 +311,8 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("-o", "--output")
     r.add_argument("--fps", type=int)
     r.add_argument("--smooth-slowmo", action="store_true")
+    r.add_argument("--loop", action="store_true", help="make the result a seamless loop (Instagram)")
+    r.add_argument("--loop-bpm", type=float, help="with --loop: make the loop a whole number of bars at this BPM")
     r.set_defaults(func=cmd_render)
 
     au = sub.add_parser("auto", help="fully automatic house-style edit: vet shots, plan, render, self-check")
@@ -307,7 +332,17 @@ def main(argv: list[str] | None = None) -> None:
     au.add_argument("--no-review", action="store_true", help="skip the final self-check")
     au.add_argument("--review-rounds", type=int, default=2)
     au.add_argument("--model", default="claude-opus-5-5")
+    au.add_argument("--loop", action="store_true", help="make the result a seamless loop (Instagram)")
+    au.add_argument("--loop-bpm", type=float, help="with --loop: make the loop a whole number of bars at this BPM")
     au.set_defaults(func=cmd_auto)
+
+    lp = sub.add_parser("loop", help="turn a finished video into a seamless Instagram loop")
+    lp.add_argument("input")
+    lp.add_argument("-o", "--output")
+    lp.add_argument("--bpm", type=float, help="make the loop a whole number of bars at this BPM")
+    lp.add_argument("--xfade", type=float, default=0.4, help="crossfade length at the seam (seconds)")
+    lp.add_argument("--search", type=float, default=4.0, help="how far from each end to look for the best seam")
+    lp.set_defaults(func=cmd_loop)
 
     yt = sub.add_parser("youtube", help="long-form chronological YouTube vlog edit from many clips")
     yt.add_argument("inputs", nargs="+", help="Google Drive folder link(s), file links, or local folders")
