@@ -30,3 +30,11 @@ def test_loop_is_whole_bars(periodic_video, tmp_path):
     assert abs(rep["bars"] - round(rep["bars"])) < 0.03
     assert abs(rep["speed_change"] - 1) <= 0.061
     assert probe(out, "x").duration > 3
+
+
+def test_track_filter_keeps_shape_for_3x4_source():
+    from driftcut.render import track_filter
+    seg = {"start": 0.0, "speed": 1.0, "track": [[0, 0.5, 0.5, 1.0], [1, 0.6, 0.5, 1.5]]}
+    f = track_filter(seg, 1080, 1920, 30, 1216, 1616)
+    assert f.startswith("pad=1216:2162:")  # padded to 9:16 before zooming
+    assert "1.33787*(" in f                 # zoom 1 = tallest 9:16 window inside the real picture
