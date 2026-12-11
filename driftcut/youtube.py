@@ -88,6 +88,9 @@ def ingest(sources: list[str], work: Path, log=print, workers: int = 2) -> list[
             items += [(fid, name, fid) for fid, name in files]
         elif is_url(s):
             items.append((s, s.rsplit("/", 2)[-2] if "/d/" in s else s, s))
+        elif "|" in s and "/" not in s.split("|")[0]:  # "drive_file_id|original name"
+            fid, name = s.split("|", 1)
+            items.append((fid, name, fid))
         else:
             for p in find_media(Path(s).expanduser(), VIDEO_EXTS):
                 items.append((str(p.resolve()), p.name, str(p)))
@@ -135,8 +138,20 @@ def _safe(fn, item, log):
 
 # ------------------------------------------------------------------------------------------- analyse / label
 
+def dedupe(clips: list[dict]) -> list[dict]:
+    """Drop re-uploads: same filming time (to the second) and same length = same clip."""
+    seen, out = set(), []
+    for c in sorted(clips, key=lambda r: r["filmed"]):
+        key = (c["filmed"][:19], round(c["duration"], 1))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(c)
+    return out
+
+
 def clip_ids(clips: list[dict]) -> dict[str, dict]:
-    return {f"v{i + 1:03d}": c for i, c in enumerate(sorted(clips, key=lambda r: r["filmed"]))}
+    return {f"v{i + 1:03d}": c for i, c in enumerate(dedupe(clips))}
 
 
 def analyse(clips: dict[str, dict], work: Path, log=print) -> list[Window]:
@@ -318,9 +333,13 @@ def plan_youtube(clips: dict[str, dict], windows: list[Window], minutes: float =
         name = _chapter_name(clips, ch, day_index)
         chapter_marks.append(name)
         segments.append({"card": name, "sub": "", "len": card_len, "part": "chapter"})
-        for t in chosen:
-            segments.append({"clip": t["clip"], "start": round(t["start"], 3), "end": round(t["end"], 3),
-                             "speed": 1.0, "part": name})
+        for i, t in enumerate(chosen):
+            seg = {"clip": t["clip"], "start": round(t["start"], 3), "end": round(t["end"], 3),
+                   "speed": 1.0, "part": name}
+            if i == 0:  # lower-third caption on the chapter's first shot
+                when = dt.datetime.fromisoformat(clips[t["clip"]]["filmed"])
+                seg["lower"] = " \u00b7 ".join(x for x in (title, name, when.strftime("%H:%M")) if x)
+            segments.append(seg)
 
     if highlights:
         segments.append({"card": "Highlights", "sub": "", "len": card_len, "part": "chapter"})
@@ -378,12 +397,24 @@ def render_card(text: str, sub: str, bg_clip: str | None, bg_t: float, length: f
          "-video_track_timescale", "90000", str(out)])
 
 
+def _lower_third(text: str, out_len: float) -> str:
+    if not (FONT and text):
+        return ""
+    a0, a1 = 0.4, min(out_len - 0.3, 4.0)
+    alpha = f"if(lt(t,{a0}),0,if(lt(t,{a0 + 0.35}),(t-{a0})/0.35,if(lt(t,{a1}),1,max(0,1-(t-{a1})/0.35))))"
+    return (f",drawbox=x=0:y=h*0.80:w=w*0.62:h=h*0.085:color=black@0.45:t=fill:"
+            f"enable='between(t,{a0},{a1 + 0.35})',"
+            f"drawtext=fontfile={FONT}:text='{_esc(text)}':fontsize=40:fontcolor=white:x=w*0.035:"
+            f"y=h*0.80+(h*0.085-text_h)/2:alpha='{alpha}'")
+
+
 def render_clip(seg: dict, path: str, info, out: Path, grade: str) -> float:
     src_len = seg["end"] - seg["start"]
     out_len = src_len / seg["speed"]
     vf = f"[0:v]setpts=PTS/{seg['speed']},fps=30,{_layout(info.width, info.height)}"
     if grade:
         vf += "," + grade
+    vf += _lower_third(seg.get("lower", ""), out_len)
     vf += f",fade=t=in:d=0.08,fade=t=out:st={max(out_len - 0.08, 0):.3f}:d=0.08,format=yuv420p[v]"
     f = min(0.25, out_len / 4)
     if info.has_audio and seg["speed"] == 1.0:
@@ -400,10 +431,15 @@ def render_clip(seg: dict, path: str, info, out: Path, grade: str) -> float:
     return out_len
 
 
-def render_youtube(plan: dict, out: Path, log=print, grade: str = "eq=saturation=1.06:contrast=1.03") -> Path:
+CLEAN_GRADE = ("eq=contrast=1.06:saturation=1.05:gamma=1.02:brightness=0.01,vibrance=intensity=0.18,"
+               "colorbalance=rh=0.02:bh=-0.02,unsharp=5:5:0.35")
+
+
+def render_youtube(plan: dict, out: Path, log=print, grade: str = CLEAN_GRADE, music: bool = True) -> Path:
     work = Path(tempfile.mkdtemp(prefix="driftcut_yt_", dir=out.parent))
     infos = {cid: probe(Path(p), cid) for cid, p in plan["sources"].items()}
     parts, t, marks = [], 0.0, []
+    timeline = []  # (part, start, end) in output time, for the soundtrack
     segs = plan["segments"]
     try:
         for i, s in enumerate(segs):
@@ -421,6 +457,7 @@ def render_youtube(plan: dict, out: Path, log=print, grade: str = "eq=saturation
             else:
                 d = render_clip(s, plan["sources"][s["clip"]], infos[s["clip"]], part, grade)
             parts.append(part)
+            timeline.append((s.get("part", ""), t, t + d))
             t += d
             if i % 10 == 0:
                 log(f"  rendered {i + 1}/{len(segs)} ({t / 60:.1f} min)")
@@ -428,10 +465,22 @@ def render_youtube(plan: dict, out: Path, log=print, grade: str = "eq=saturation
         lst.write_text("".join(f"file '{p.as_posix()}'\n" for p in parts))
         joined = work / "joined.mp4"
         run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", str(joined)])
-        log("  normalising loudness for YouTube")
-        run(["ffmpeg", "-v", "error", "-y", "-i", str(joined), "-c:v", "copy", "-af",
-             "loudnorm=I=-14:TP=-1.5:LRA=11", "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
-             "-movflags", "+faststart", str(out)])
+        if music:
+            log("  building the soundtrack")
+            mwav = work / "music.wav"
+            build_soundtrack(plan, timeline, mwav)
+            log("  mixing music under the engine/crowd sound and normalising loudness for YouTube")
+            run(["ffmpeg", "-v", "error", "-y", "-i", str(joined), "-i", str(mwav), "-filter_complex",
+                 "[0:a]asplit=2[orig][key];[1:a]aresample=48000[mus];"
+                 "[mus][key]sidechaincompress=threshold=0.03:ratio=6:attack=40:release=600:makeup=1[duck];"
+                 "[orig][duck]amix=inputs=2:normalize=0:duration=first,loudnorm=I=-14:TP=-1.5:LRA=11[a]",
+                 "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+                 "-movflags", "+faststart", str(out)])
+        else:
+            log("  normalising loudness for YouTube")
+            run(["ffmpeg", "-v", "error", "-y", "-i", str(joined), "-c:v", "copy", "-af",
+                 "loudnorm=I=-14:TP=-1.5:LRA=11", "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+                 "-movflags", "+faststart", str(out)])
     finally:
         shutil.rmtree(work, ignore_errors=True)
     # chapters for the description (YouTube: first at 0:00, each >= 10s)
@@ -439,6 +488,54 @@ def render_youtube(plan: dict, out: Path, log=print, grade: str = "eq=saturation
     lines = [f"{int(m // 60)}:{int(m % 60):02d} {name}" for m, name in marks]
     out.with_suffix(".chapters.txt").write_text("\n".join(lines) + "\n")
     log(f"  done: {out} ({t / 60:.1f} min)")
+    return out
+
+
+# music mood + level for each part of the video
+MOODS = {"teaser": ("hype", 0.9), "title": ("hype", 0.9), "Highlights": ("hard", 0.95),
+         "outro": ("chill", 0.7)}
+BED = ("chill", 0.28)          # under normal chapters, ducks under engine/crowd sound
+BATTLE_BED = ("hard", 0.32)    # under chapters marked as battles
+
+
+def build_soundtrack(plan: dict, timeline: list[tuple[str, float, float]], out: Path, bpm: float = 88) -> Path:
+    """Original beats laid under the video part by part, with crossfades where the mood changes."""
+    from .beatmaker import SR, make_track, save_wav
+    total = timeline[-1][2] if timeline else 0
+    mix = np.zeros(int(total * SR) + SR, dtype=np.float32)
+    battles = set(plan.get("battle_chapters", []))
+    # merge consecutive timeline entries with the same mood into blocks
+    blocks: list[list] = []
+    current_chapter = ""
+    for part, a, b in timeline:
+        if part in ("chapter",):
+            continue  # chapter cards share the mood of the chapter that follows
+        if part not in MOODS and part not in ("", "chapter"):
+            current_chapter = part
+        mood = MOODS.get(part) or (BATTLE_BED if current_chapter in battles else BED)
+        if blocks and blocks[-1][0] == mood and abs(blocks[-1][2] - a) < 3.5:
+            blocks[-1][2] = b
+        else:
+            blocks.append([mood, a, b])
+    # chapter cards were skipped: stretch each block back to the end of the previous one
+    for i in range(1, len(blocks)):
+        blocks[i][1] = blocks[i - 1][2]
+    if blocks:
+        blocks[0][1] = 0.0
+        blocks[-1][2] = total
+    cache: dict = {}
+    for i, ((style, level), a, b) in enumerate(blocks):
+        dur = b - a + 2.0
+        key = (style, i % 3)
+        if key not in cache or len(cache[key]) < dur * SR:
+            cache[key] = make_track(style, max(dur, 30), bpm=bpm, intro_bars=1 if i == 0 else 0, seed=7 + i % 3)
+        y = cache[key][: int(dur * SR)].copy() * level
+        fi, fo = int(1.0 * SR), int(1.5 * SR)
+        y[:fi] *= np.linspace(0, 1, fi)
+        y[-fo:] *= np.linspace(1, 0, fo)
+        s0 = int(max(a - 0.5, 0) * SR)
+        mix[s0:s0 + len(y)] += y[: len(mix) - s0]
+    save_wav(str(out), np.clip(mix, -1, 1))
     return out
 
 
