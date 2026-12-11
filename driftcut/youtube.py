@@ -418,8 +418,8 @@ def render_clip(seg: dict, path: str, info, out: Path, grade: str) -> float:
     vf += f",fade=t=in:d=0.08,fade=t=out:st={max(out_len - 0.08, 0):.3f}:d=0.08,format=yuv420p[v]"
     f = min(0.25, out_len / 4)
     if info.has_audio and seg["speed"] == 1.0:
-        af = (f"[0:a]afade=t=in:d={f:.3f},afade=t=out:st={out_len - f:.3f}:d={f:.3f},aresample=48000,"
-              "aformat=channel_layouts=stereo[a]")
+        af = (f"[0:a]volume={seg.get('vol', 1.0)},afade=t=in:d={f:.3f},afade=t=out:st={out_len - f:.3f}:d={f:.3f},"
+              "aresample=48000,aformat=channel_layouts=stereo[a]")
         extra = []
     else:  # slow-mo: slowed engine noise sounds odd - go quiet
         af = "[1:a]anull[a]"
@@ -489,6 +489,33 @@ def render_youtube(plan: dict, out: Path, log=print, grade: str = CLEAN_GRADE, m
     out.with_suffix(".chapters.txt").write_text("\n".join(lines) + "\n")
     log(f"  done: {out} ({t / 60:.1f} min)")
     return out
+
+
+def speech_dips(path: str, hop: float = 0.05) -> tuple[np.ndarray, np.ndarray]:
+    """Voice-band loudness over time - pauses in speech are its dips (works in a noisy hall too)."""
+    from .media import read_audio
+    sr = 16000
+    y = read_audio(path, sr)
+    if not len(y):
+        return np.zeros(1), np.zeros(1)
+    X = np.fft.rfft(y)
+    f = np.fft.rfftfreq(len(y), 1 / sr)
+    X[(f < 250) | (f > 3500)] = 0  # keep the voice band
+    v = np.fft.irfft(X, len(y))
+    n = int(hop * sr)
+    m = len(v) // n
+    e = np.sqrt((v[: m * n].reshape(m, n) ** 2).mean(axis=1))
+    e = np.convolve(e, np.ones(4) / 4, mode="same")
+    return np.arange(m) * hop, e
+
+
+def snap_to_pause(path: str, t: float, window: float = 1.2) -> float:
+    """Move a cut point to the quietest moment (a speech pause) within +-window seconds."""
+    ts, e = speech_dips(path)
+    sel = (ts >= t - window) & (ts <= t + window)
+    if not sel.any():
+        return t
+    return float(ts[sel][np.argmin(e[sel])])
 
 
 # music mood + level for each part of the video
