@@ -402,7 +402,7 @@ def _lower_third(text: str, out_len: float) -> str:
         return ""
     a0, a1 = 0.4, min(out_len - 0.3, 4.0)
     alpha = f"if(lt(t,{a0}),0,if(lt(t,{a0 + 0.35}),(t-{a0})/0.35,if(lt(t,{a1}),1,max(0,1-(t-{a1})/0.35))))"
-    return (f",drawbox=x=0:y=h*0.80:w=w*0.62:h=h*0.085:color=black@0.45:t=fill:"
+    return (f",drawbox=x=0:y=ih*0.80:w=iw*0.62:h=ih*0.085:color=black@0.45:t=fill:"
             f"enable='between(t,{a0},{a1 + 0.35})',"
             f"drawtext=fontfile={FONT}:text='{_esc(text)}':fontsize=40:fontcolor=white:x=w*0.035:"
             f"y=h*0.80+(h*0.085-text_h)/2:alpha='{alpha}'")
