@@ -415,7 +415,7 @@ def render_clip(seg: dict, path: str, info, out: Path, grade: str) -> float:
     if grade:
         vf += "," + grade
     vf += _lower_third(seg.get("lower", ""), out_len)
-    vf += f",fade=t=in:d=0.08,fade=t=out:st={max(out_len - 0.08, 0):.3f}:d=0.08,format=yuv420p[v]"
+    vf += ",format=yuv420p[v]"  # clean hard cuts (no dip to black between shots)
     f = min(0.25, out_len / 4)
     if info.has_audio and seg["speed"] == 1.0:
         af = (f"[0:a]volume={seg.get('vol', 1.0)},afade=t=in:d={f:.3f},afade=t=out:st={out_len - f:.3f}:d={f:.3f},"
@@ -473,18 +473,19 @@ def render_youtube(plan: dict, out: Path, log=print, grade: str = CLEAN_GRADE, m
             run(["ffmpeg", "-v", "error", "-y", "-i", str(joined), "-i", str(mwav), "-filter_complex",
                  "[0:a]asplit=2[orig][key];[1:a]aresample=48000[mus];"
                  "[mus][key]sidechaincompress=threshold=0.03:ratio=6:attack=40:release=600:makeup=1[duck];"
-                 "[orig][duck]amix=inputs=2:normalize=0:duration=first,loudnorm=I=-14:TP=-1.5:LRA=11[a]",
+                 "[orig][duck]amix=inputs=2:normalize=0:duration=first,loudnorm=I=-14:TP=-1.5:LRA=11,"
+                 "alimiter=limit=0.70:level=false[a]",
                  "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
                  "-movflags", "+faststart", str(out)])
         else:
             log("  normalising loudness for YouTube")
             run(["ffmpeg", "-v", "error", "-y", "-i", str(joined), "-c:v", "copy", "-af",
-                 "loudnorm=I=-14:TP=-1.5:LRA=11", "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+                 "loudnorm=I=-14:TP=-1.5:LRA=11,alimiter=limit=0.70:level=false", "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
                  "-movflags", "+faststart", str(out)])
     finally:
         shutil.rmtree(work, ignore_errors=True)
     # chapters for the description (YouTube: first at 0:00, each >= 10s)
-    marks[0] = (0.0, marks[0][1])
+    marks[0] = (0.0, "Intro")
     lines = [f"{int(m // 60)}:{int(m % 60):02d} {name}" for m, name in marks]
     out.with_suffix(".chapters.txt").write_text("\n".join(lines) + "\n")
     log(f"  done: {out} ({t / 60:.1f} min)")
