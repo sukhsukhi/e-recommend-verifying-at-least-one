@@ -455,6 +455,8 @@ def render_youtube(plan: dict, out: Path, log=print, grade: str = CLEAN_GRADE, m
                     render_card(s["card"], s.get("sub", ""), None, 0, s["len"], part)
                 d = s["len"]
             else:
+                if s.get("chapter_mark"):  # chapters without title cards: mark where the section's first clip starts
+                    marks.append((t, s["chapter_mark"]))
                 d = render_clip(s, plan["sources"][s["clip"]], infos[s["clip"]], part, grade)
             parts.append(part)
             timeline.append((s.get("part", ""), t, t + d))
