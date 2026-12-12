@@ -435,9 +435,46 @@ CLEAN_GRADE = ("eq=contrast=1.06:saturation=1.05:gamma=1.02:brightness=0.01,vibr
                "colorbalance=rh=0.02:bh=-0.02,unsharp=5:5:0.35")
 
 
+def render_photo(seg: dict, out: Path, grade: str) -> float:
+    """A still photo as a shot: same 16:9 layout as clips (blurred fill for portrait), slow push-in, silent."""
+    from PIL import Image
+    L = float(seg["len"])
+    with Image.open(seg["photo"]) as im:
+        w, h = im.size
+    n = int(round(L * 30))
+    zoom = seg.get("zoom_to", 1.08)
+    vf = (f"[0:v]{_layout(w, h)},scale={W * 2}:{H * 2},"
+          f"zoompan=z='1+{zoom - 1:.3f}*on/{max(n - 1, 1)}':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d=1:"
+          f"s={W}x{H}:fps=30")
+    if grade:
+        vf += "," + grade
+    vf += _lower_third(seg.get("lower", ""), L) + ",format=yuv420p[v]"
+    run(["ffmpeg", "-v", "error", "-y", "-loop", "1", "-framerate", "30", "-t", f"{L:.3f}", "-i", seg["photo"],
+         "-f", "lavfi", "-t", f"{L:.3f}", "-i", "anullsrc=r=48000:cl=stereo", "-filter_complex", vf,
+         "-map", "[v]", "-map", "1:a", "-t", f"{L:.3f}", "-r", "30", "-c:v", "libx264", "-preset", "veryfast",
+         "-crf", "19", "-c:a", "aac", "-ar", "48000", "-video_track_timescale", "90000", str(out)])
+    return L
+
+
+def photo_to_jpg(src: str, dst: str, max_side: int = 3840) -> str:
+    """HEIC/JPG -> upright JPG (applies the phone's rotation flag)."""
+    from PIL import Image, ImageOps
+    try:
+        import pillow_heif
+        pillow_heif.register_heif_opener()
+    except ImportError:
+        pass
+    with Image.open(src) as im:
+        im = ImageOps.exif_transpose(im).convert("RGB")
+        im.thumbnail((max_side, max_side))
+        im.save(dst, quality=93)
+    return dst
+
+
 def render_youtube(plan: dict, out: Path, log=print, grade: str = CLEAN_GRADE, music: bool = True) -> Path:
     work = Path(tempfile.mkdtemp(prefix="driftcut_yt_", dir=out.parent))
-    infos = {cid: probe(Path(p), cid) for cid, p in plan["sources"].items()}
+    used = {x["clip"] for x in plan["segments"] if "clip" in x}
+    infos = {cid: probe(Path(p), cid) for cid, p in plan["sources"].items() if cid in used}
     parts, t, marks = [], 0.0, []
     timeline = []  # (part, start, end) in output time, for the soundtrack
     segs = plan["segments"]
@@ -457,7 +494,10 @@ def render_youtube(plan: dict, out: Path, log=print, grade: str = CLEAN_GRADE, m
             else:
                 if s.get("chapter_mark"):  # chapters without title cards: mark where the section's first clip starts
                     marks.append((t, s["chapter_mark"]))
-                d = render_clip(s, plan["sources"][s["clip"]], infos[s["clip"]], part, grade)
+                if "photo" in s:
+                    d = render_photo(s, part, grade)
+                else:
+                    d = render_clip(s, plan["sources"][s["clip"]], infos[s["clip"]], part, grade)
             parts.append(part)
             timeline.append((s.get("part", ""), t, t + d))
             t += d
