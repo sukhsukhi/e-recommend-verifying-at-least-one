@@ -19,6 +19,9 @@ GRADE_FILTERS = {
     "neon_night": "eq=contrast=1.15:saturation=1.5:brightness=0.02,"
                   "colorbalance=bs=0.15:rs=-0.05:rh=0.12:bh=0.1,vignette=PI/4",
     "black_white": "hue=s=0,eq=contrast=1.25:gamma=0.95,vignette=PI/5",
+    # neutralises warm/pink casts from hall lighting, then adds contrast + livery pop without going dark
+    "neutral_pop": "colortemperature=temperature=7000:mix=0.6,eq=contrast=1.12:saturation=1.04:gamma=0.98,"
+                   "vibrance=intensity=0.30,curves=all='0/0 0.25/0.22 0.75/0.79 1/1',unsharp=5:5:0.5",
     "clean": "eq=contrast=1.07:saturation=1.1:gamma=1.02:brightness=0.01,"
              "colorbalance=rs=0.02:bs=-0.02:rh=0.03:bh=-0.02,unsharp=5:5:0.4",
     "natural": "eq=saturation=1.06:contrast=1.03,unsharp=5:5:0.5",
